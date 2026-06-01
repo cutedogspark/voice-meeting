@@ -1,0 +1,248 @@
+"""Real-time multi-track meeting backend (FastAPI + WebSocket).
+
+A meeting has one or more tracks:
+  - "device" track: a participant's own mic (speaker = their name; accurate).
+  - "room" track: a shared mic (voiceprint diarization splits speakers).
+Clients connect WS ?id=<meeting>&track=<track>&name=<name>&mode=<device|room>
+(omit track to join as a viewer). Audio (16k int16 PCM, binary frames) goes to
+that track; a streaming ASR emits live captions; a background worker re-diarizes
+each track and broadcasts the merged, timeline-aligned transcript to everyone in
+the meeting. LLM summary + TTS are done by the front-end via /api/* (LiteLLM).
+"""
+import asyncio
+import json
+import logging
+import os
+import shutil
+import time
+from pathlib import Path
+
+import numpy as np
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+
+import diarize
+import stream_asr
+from session import _to_traditional
+from meeting import Meeting
+
+try:
+    import torch
+    torch.set_num_threads(8)
+except Exception:  # noqa: BLE001
+    pass
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+log = logging.getLogger("meeting")
+
+ROOT = Path(os.environ.get("MEETING_DATA", "data"))
+ROOT.mkdir(parents=True, exist_ok=True)
+SR = 16000
+DIARIZE_EVERY = float(os.environ.get("DIARIZE_EVERY", "6"))
+MIN_AUDIO_S = 1.0
+
+app = FastAPI(title="voice-meeting backend (multi-track)")
+
+_meetings: dict[str, Meeting] = {}
+_conns: dict[str, set[WebSocket]] = {}
+_streams: dict[tuple, dict] = {}          # (mid,track) -> {cache,buf,live}
+_last_dur: dict[tuple, float] = {}
+
+
+def get_meeting(mid: str, title: str = "") -> Meeting:
+    m = _meetings.get(mid)
+    if m is None:
+        m = Meeting(mid, ROOT, title)
+        _meetings[mid] = m
+    elif title and m.title == m.id:
+        m.title = title
+    return m
+
+
+def _stream(mid: str, track: str) -> dict:
+    # buf = rolling tail (last WINDOW_S seconds) for live-caption decode;
+    # since = samples of new audio accumulated since the last caption decode.
+    return _streams.setdefault((mid, track), {"buf": np.zeros(0, np.float32), "since": 0})
+
+
+async def broadcast(mid: str):
+    m = _meetings.get(mid)
+    if not m:
+        return
+    payload = m.merged()
+    for ws in list(_conns.get(mid, ())):
+        try:
+            await ws.send_json(payload)
+        except Exception:  # noqa: BLE001
+            _conns[mid].discard(ws)
+
+
+async def broadcast_msg(mid: str, payload: dict):
+    for ws in list(_conns.get(mid, ())):
+        try:
+            await ws.send_json(payload)
+        except Exception:  # noqa: BLE001
+            _conns[mid].discard(ws)
+
+
+async def diarization_worker():
+    loop = asyncio.get_running_loop()
+    while True:
+        t0 = loop.time()
+        for mid, m in list(_meetings.items()):
+            changed = False
+            for tid, t in list(m.tracks.items()):
+                if t.status != "active":
+                    continue
+                dur = t.duration()
+                if dur < MIN_AUDIO_S or dur == _last_dur.get((mid, tid)):
+                    continue
+                try:
+                    audio = t.get_audio()
+                    segs = await loop.run_in_executor(
+                        None, diarize.diarize, audio, SR, t.preset_spk_num, t.device)
+                    if segs:
+                        t.update_transcript(segs)
+                        _last_dur[(mid, tid)] = dur
+                        changed = True
+                except Exception as e:  # noqa: BLE001
+                    log.warning("diarize %s/%s failed: %s", mid, tid, e)
+            if changed:
+                await broadcast(mid)
+        await asyncio.sleep(max(1.0, DIARIZE_EVERY - (loop.time() - t0)))
+
+
+async def _warmup():
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(None, diarize.diarize, np.zeros(SR, dtype="float32"), SR)
+        await loop.run_in_executor(None, stream_asr.decode_window,
+                                   np.zeros(stream_asr.SR, dtype="float32"))
+        log.info("FunASR diarization + streaming ASR warmed up")
+    except Exception as e:  # noqa: BLE001
+        log.warning("warmup failed: %s", e)
+
+
+@app.on_event("startup")
+async def _startup():
+    asyncio.create_task(_warmup())
+    asyncio.create_task(diarization_worker())
+    log.info("multi-track meeting backend up; data=%s cadence=%ss", ROOT, DIARIZE_EVERY)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "meetings": len(_meetings)}
+
+
+@app.get("/meetings")
+def meetings():
+    """Active meeting list for the lobby."""
+    out = []
+    for mid, m in _meetings.items():
+        ppl = [p for p in m.participants()]
+        out.append({"id": mid, "title": m.title, "participants": len(ppl),
+                    "names": [p["name"] for p in ppl], "created": int(m.created)})
+    out.sort(key=lambda x: -x["created"])
+    return {"meetings": out}
+
+
+@app.delete("/meetings/{mid}")
+async def delete_meeting(mid: str):
+    """Manual cleanup (lobby 清理 button): remove a meeting from the list AND
+    delete its on-disk recording. Irreversible."""
+    for ws in list(_conns.get(mid, ())):
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+    _meetings.pop(mid, None)
+    _conns.pop(mid, None)
+    for k in [k for k in _streams if k[0] == mid]:
+        _streams.pop(k, None)
+    for k in [k for k in _last_dur if k[0] == mid]:
+        _last_dur.pop(k, None)
+    deleted = None
+    d = (ROOT / mid).resolve()
+    if d.parent == ROOT.resolve() and d.is_dir():   # guard against path traversal
+        shutil.rmtree(d, ignore_errors=True)
+        deleted = mid
+        log.info("manually cleaned meeting %s (memory + disk)", mid)
+    return {"ok": True, "deleted": deleted}
+
+
+@app.websocket("/ws/meeting")
+async def ws_meeting(ws: WebSocket):
+    q = ws.query_params
+    mid = q.get("id")
+    if not mid:
+        await ws.close(code=4000)
+        return
+    await ws.accept()
+    loop = asyncio.get_running_loop()
+    m = get_meeting(mid, q.get("title", ""))
+    track_id = q.get("track")                       # None => viewer
+    t = None
+    if track_id:
+        t = m.get_track(track_id, q.get("name", ""), q.get("mode", "room"))
+        if q.get("device"):
+            t.set_device(q.get("device"))
+    _conns.setdefault(mid, set()).add(ws)
+    await ws.send_json(m.merged())
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if (b := msg.get("bytes")) is not None:
+                if not t or t.status != "active":
+                    continue
+                t.append_pcm(b)
+                st = _stream(mid, track_id)
+                arr = np.frombuffer(b, dtype="<i2").astype(np.float32) / 32768.0
+                # keep only the last WINDOW_S seconds; re-decode it every STEP_S
+                # of new audio with the accurate offline model (live caption).
+                st["buf"] = np.concatenate([st["buf"], arr])[-stream_asr.WINDOW_SAMPLES:]
+                st["since"] += arr.shape[0]
+                if st["since"] >= stream_asr.STEP_SAMPLES:
+                    st["since"] = 0
+                    text = await loop.run_in_executor(
+                        None, stream_asr.decode_window, st["buf"], t.device)
+                    if text:
+                        # room captions span un-attributed audio (diarization
+                        # hasn't run yet), so never label them with a person's
+                        # name — stay consistent with the Speaker N transcript.
+                        label = (t.name or "講者") if t.mode == "device" else "房間麥克風"
+                        await broadcast_msg(mid, {"type": "caption", "key": track_id,
+                                                  "label": label, "text": _to_traditional(text)})
+            elif (txt := msg.get("text")) is not None:
+                try:
+                    data = json.loads(txt)
+                except ValueError:
+                    continue
+                kind = data.get("type")
+                tk = m.tracks.get(data.get("track") or track_id)
+                if kind == "rename" and tk:
+                    tk.rename(data["speaker_id"], str(data.get("name", "")).strip())
+                    await broadcast(mid)
+                elif kind == "set_speakers" and tk:
+                    tk.set_speakers(data.get("n"))
+                    if tk.duration() >= MIN_AUDIO_S:
+                        segs = await loop.run_in_executor(None, diarize.diarize, tk.get_audio(), SR, tk.preset_spk_num, tk.device)
+                        if segs:
+                            tk.update_transcript(segs)
+                            await broadcast(mid)
+                elif kind == "set_device" and tk:
+                    tk.set_device(data.get("device"))
+                    _stream(mid, tk.id)["buf"] = np.zeros(0, np.float32)
+                    await broadcast(mid)
+                elif kind == "finalize":
+                    for tid, tr in m.tracks.items():
+                        if tr.duration() >= MIN_AUDIO_S:
+                            segs = await loop.run_in_executor(None, diarize.diarize, tr.get_audio(), SR, tr.preset_spk_num, tr.device)
+                            if segs:
+                                tr.update_transcript(segs)
+                    await broadcast(mid)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        _conns.get(mid, set()).discard(ws)

@@ -1,0 +1,226 @@
+"""Meeting session: persistent state + stable speaker ids + naming.
+
+One Session per meeting_id. Audio is appended to an on-disk PCM file (so a
+reconnecting client — or a restarted server — can resume), and metadata
+(speaker names, status) to a JSON sidecar.
+
+Speaker-id STABILITY across the periodic full re-diarization runs is done by
+**time-overlap stitching**: because we always re-diarize the whole accumulated
+audio, each run's run-local clusters are matched back to persistent speaker ids
+by how much their segments overlap the previously-accepted speakers in time.
+This keeps "Speaker 1" = the same person run-to-run without needing raw
+embeddings, and is robust to FunASR renumbering clusters between runs.
+"""
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+try:
+    import opencc
+    _s2twp = opencc.OpenCC("s2twp")
+except Exception:  # noqa: BLE001
+    _s2twp = None
+
+log = logging.getLogger("meeting.session")
+
+
+def _to_traditional(text: str) -> str:
+    if _s2twp and text:
+        try:
+            return _s2twp.convert(text)
+        except Exception:  # noqa: BLE001
+            return text
+    return text
+
+
+def _overlap(a: list[tuple], b: list[tuple]) -> float:
+    """Total overlapping seconds between two lists of (start,end) intervals."""
+    tot = 0.0
+    for s1, e1 in a:
+        for s2, e2 in b:
+            tot += max(0.0, min(e1, e2) - max(s1, s2))
+    return tot
+
+
+class Session:
+    """One audio TRACK. A meeting has one or more of these:
+      - mode="device": one participant's own mic -> speaker is always `name`
+        (known, no voiceprint guessing; diarize with preset_spk_num=1).
+      - mode="room": a shared room mic -> voiceprint diarization splits speakers.
+    (Kept the name `Session` for back-compat; conceptually it's a Track.)
+    """
+    def __init__(self, track_id: str, root: Path, sr: int = 16000,
+                 name: str = "", mode: str = "room"):
+        self.id = track_id
+        self.sr = sr
+        self.dir = root / track_id
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.audio_path = self.dir / "audio.pcm"   # raw int16 LE mono @ sr
+        self.meta_path = self.dir / "meta.json"
+        self.lock = threading.Lock()
+        self.status = "active"
+        self.created = time.time()
+        self.updated = self.created
+        self.t0: float | None = None               # wall time of first audio (timeline align)
+        self.name = name                           # participant name (device mode)
+        self.mode = mode                           # "device" | "room"
+        self.names: dict[int, str] = {}            # persistent speaker id -> name (room mode)
+        self.segments: list[dict] = []             # accepted: {speaker,text,start,end}
+        self.preset_spk_num: int | None = (1 if mode == "device" else None)
+        self.device: str = "cuda"                  # compute device for FunASR (cuda/cpu)
+        self._next_pid = 0
+        self._load_meta()
+
+    def label(self, pid: int, disp: dict | None = None) -> str:
+        """Display label for a speaker id. device mode -> participant name;
+        room mode -> custom name or compact 'Speaker N'."""
+        if self.mode == "device":
+            return self.name or "講者"
+        if pid in self.names:
+            return self.names[pid]
+        return f"Speaker {disp.get(pid, pid + 1)}" if disp else f"Speaker {pid + 1}"
+
+    # ---- persistence ----
+    def _load_meta(self):
+        if self.meta_path.exists():
+            try:
+                m = json.loads(self.meta_path.read_text())
+                self.names = {int(k): v for k, v in m.get("names", {}).items()}
+                self.status = m.get("status", "active")
+                self.created = m.get("created", self.created)
+                self._next_pid = m.get("next_pid", 0)
+                self.preset_spk_num = m.get("preset_spk_num", self.preset_spk_num)
+                self.device = m.get("device", "cuda")
+                self.name = m.get("name", self.name)
+                self.mode = m.get("mode", self.mode)
+                self.t0 = m.get("t0", None)
+            except Exception:  # noqa: BLE001
+                log.warning("meta load failed for %s", self.id)
+
+    def _save_meta(self):
+        self.meta_path.write_text(json.dumps({
+            "names": {str(k): v for k, v in self.names.items()},
+            "status": self.status, "created": self.created,
+            "updated": self.updated, "next_pid": self._next_pid,
+            "preset_spk_num": self.preset_spk_num, "device": self.device,
+            "name": self.name, "mode": self.mode, "t0": self.t0,
+        }, ensure_ascii=False))
+
+    def set_speakers(self, n):
+        with self.lock:
+            self.preset_spk_num = int(n) if n else None
+            self._save_meta()
+
+    def set_device(self, d):
+        with self.lock:
+            self.device = "cpu" if str(d).lower() == "cpu" else "cuda"
+            self._save_meta()
+
+    # ---- audio ----
+    def append_pcm(self, pcm_bytes: bytes):
+        with self.lock:
+            if self.t0 is None:
+                self.t0 = time.time()              # mark track start for timeline align
+            with open(self.audio_path, "ab") as f:
+                f.write(pcm_bytes)
+            self.updated = time.time()
+
+    def get_audio(self) -> np.ndarray:
+        if not self.audio_path.exists():
+            return np.zeros(0, dtype=np.float32)
+        raw = np.fromfile(self.audio_path, dtype=np.int16)
+        return (raw.astype(np.float32) / 32768.0)
+
+    def duration(self) -> float:
+        if not self.audio_path.exists():
+            return 0.0
+        return self.audio_path.stat().st_size / 2 / self.sr
+
+    # ---- speaker-id stitching ----
+    def _stitch(self, raw: list[dict]) -> list[dict]:
+        """Map this run's run-local `spk` clusters to persistent ids by max
+        time-overlap with the previously-accepted segments."""
+        # group new run by local cluster
+        clusters: dict[int, list[tuple]] = {}
+        for s in raw:
+            clusters.setdefault(s["spk"], []).append((s["start"], s["end"]))
+
+        # previous persistent speaker -> intervals
+        prev: dict[int, list[tuple]] = {}
+        for s in self.segments:
+            prev.setdefault(s["speaker"], []).append((s["start"], s["end"]))
+
+        # candidate (local, persistent, overlap) sorted desc, greedy 1:1
+        pairs = []
+        for c, civ in clusters.items():
+            for p, piv in prev.items():
+                ov = _overlap(civ, piv)
+                if ov > 0:
+                    pairs.append((ov, c, p))
+        pairs.sort(reverse=True)
+        local2pid: dict[int, int] = {}
+        used_pid: set[int] = set()
+        for _ov, c, p in pairs:
+            if c in local2pid or p in used_pid:
+                continue
+            local2pid[c] = p
+            used_pid.add(p)
+        # unmapped local clusters -> new persistent ids (stable order)
+        for c in sorted(clusters):
+            if c not in local2pid:
+                local2pid[c] = self._next_pid
+                self._next_pid += 1
+        return [{**s, "speaker": local2pid[s["spk"]]} for s in raw]
+
+    def update_transcript(self, raw: list[dict]):
+        """Accept a fresh diarization result (run-local clusters) -> stable ids."""
+        with self.lock:
+            stitched = self._stitch(raw)
+            for s in stitched:
+                s["text"] = _to_traditional(s["text"])
+            stitched.sort(key=lambda x: (x["start"], x["speaker"]))
+            self.segments = stitched
+            self._next_pid = max(self._next_pid, *(s["speaker"] for s in stitched), -1) + 1 \
+                if stitched else self._next_pid
+            self.updated = time.time()
+            self._save_meta()
+
+    def rename(self, speaker_id: int, name: str):
+        with self.lock:
+            self.names[int(speaker_id)] = name
+            self._save_meta()
+
+    def stop(self):
+        with self.lock:
+            self.status = "ended"
+            self._save_meta()
+
+    # ---- client view ----
+    def to_client(self) -> dict:
+        with self.lock:
+            # internal persistent ids can be sparse (0,3,…) after stitching; show
+            # compact, appearance-ordered numbers (Speaker 1,2,3) but keep the
+            # persistent id as the stable key for colors + rename.
+            first_seen = {}
+            for s in self.segments:
+                first_seen.setdefault(s["speaker"], s["start"])
+            order = sorted(first_seen, key=lambda p: first_seen[p])
+            disp = {p: i + 1 for i, p in enumerate(order)}
+            label = lambda p: self.names.get(p) or f"Speaker {disp.get(p, p + 1)}"
+            return {
+                "type": "transcript",
+                "meeting_id": self.id,
+                "status": self.status,
+                "duration": round(self.duration(), 1),
+                "device": self.device,
+                "preset_spk_num": self.preset_spk_num,
+                "speakers": [{"id": p, "name": label(p)} for p in order],
+                "segments": [{
+                    "speaker": s["speaker"], "name": label(s["speaker"]),
+                    "text": s["text"], "start": s["start"], "end": s["end"],
+                } for s in self.segments],
+            }

@@ -1,0 +1,225 @@
+/* 多軌即時會議:大廳(會議清單/建立/加入)→ 會議(每人自己的麥克風一條音軌,
+ * 或房間麥克風聲紋分人)。即時字幕(滑動視窗離線 ASR)+ 合併逐字稿(diarization),
+ * 暫停/繼續、生成摘要(+TTS)。摘要/TTS 走 /api/* → LiteLLM。
+ * 最下方「記錄」面板:逐筆記下每個階段的動作與時間。 */
+"use strict";
+const TARGET_SR = 16000, FLUSH_SAMPLES = 8000;
+const COLORS = ["#5b8cff","#36d399","#fbbd23","#f87272","#a78bfa","#22d3ee","#fb923c","#4ade80","#e879f9","#2dd4bf"];
+const $ = (id) => document.getElementById(id);
+// lobby
+const lobby=$("lobby"), nameInp=$("name"), modeSel=$("mode"), devSel=$("device"),
+      newTitle=$("newTitle"), createBtn=$("createBtn"), refreshBtn=$("refreshBtn"), meetingList=$("meetingList");
+// meeting
+const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(".label"),
+      sumBtn=$("sumBtn"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
+      connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
+      participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
+      summaryCard=$("summaryCard"), summaryEl=$("summary"), player=$("player"), statusEl=$("status"),
+      logEl=$("log");
+
+let name="", mode="room", compute="cuda", meetingId="", trackId="", title="";
+let ws=null, wantOpen=false, audioCtx, source, processor, stream;
+let started=false, paused=false, srcSr=48000, sendBuf=[], sendLen=0;
+let lastSegments=[], elapsed=0, tickTimer=null, liveLines={}, firstCaption=false, lastSegCount=0;
+const partEls=new Map();   // participant chip elements by key (incremental render)
+
+function hashKey(k){ let h=0; for(let i=0;i<k.length;i++) h=(h*31+k.charCodeAt(i))|0; return COLORS[Math.abs(h)%COLORS.length]; }
+function status(m,k=""){ statusEl.textContent=m; statusEl.className="status "+k; }
+function fmt(s){ s=s|0; return String(s/60|0).padStart(2,"0")+":"+String(s%60).padStart(2,"0"); }
+const capturing=()=>started&&!paused;
+function genId(p){ return p+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+function esc(s){ return (s||"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c])); }
+
+// ---------------- activity log (動作與時間) ----------------
+function nowStr(){ const d=new Date(); return [d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>String(n).padStart(2,"0")).join(":"); }
+function logEvent(msg){
+  if(!logEl) return;
+  const li=document.createElement("div"); li.className="logline";
+  li.innerHTML='<span class="lt">'+nowStr()+'</span><span class="lm">'+esc(msg)+'</span>';
+  logEl.appendChild(li); logEl.scrollTop=logEl.scrollHeight;
+}
+
+// ---------------- Lobby ----------------
+async function loadMeetings(){
+  try{
+    const r=await fetch("/meetings"); const d=await r.json();
+    if(!d.meetings.length){ meetingList.innerHTML='<span class="muted">目前沒有進行中的會議,建立一個吧。</span>'; return; }
+    meetingList.innerHTML="";
+    d.meetings.forEach(mt=>{
+      const row=document.createElement("div"); row.className="mrow";
+      const info=document.createElement("div");
+      info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>';
+      const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";
+      b.onclick=()=>join(mt.id, mt.title);
+      const del=document.createElement("button"); del.className="ghost danger"; del.textContent="清理";
+      let armed=false, atimer;   // two-step confirm — 刪除會議+錄音不可復原
+      del.onclick=()=>{
+        if(!armed){ armed=true; del.textContent="確定刪除?"; del.classList.add("armed");
+          atimer=setTimeout(()=>{armed=false;del.textContent="清理";del.classList.remove("armed");},3000); return; }
+        clearTimeout(atimer); del.disabled=true; del.textContent="刪除中…";
+        fetch("/meetings/"+encodeURIComponent(mt.id),{method:"DELETE"})
+          .then(()=>loadMeetings())
+          .catch(()=>{del.disabled=false;armed=false;del.textContent="清理";del.classList.remove("armed");});
+      };
+      const acts=document.createElement("div"); acts.className="mrow-acts"; acts.append(b,del);
+      row.append(info,acts); meetingList.appendChild(row);
+    });
+  }catch(e){ meetingList.innerHTML='<span class="muted">清單載入失敗。</span>'; }
+}
+
+function createMeeting(){
+  const t=(newTitle.value||"").trim()||("會議 "+new Date().toLocaleString("zh-TW",{hour:"2-digit",minute:"2-digit"}));
+  join(genId("m"), t);
+}
+function join(mid, t){
+  name=(nameInp.value||"").trim()||"我"; mode=modeSel.value; compute=devSel.value;
+  localStorage.setItem("vm_name",name);
+  meetingId=mid; title=t; trackId=genId("t");
+  lobby.hidden=true; meetingEl.hidden=false; midEl.textContent=mid; mtitle.textContent=t;
+  spkWrap.style.display = mode==="room" ? "" : "none";   // 人數只有房間模式有意義
+  transcriptEl.innerHTML='<span class="muted">開始說話後即時出現…</span>'; summaryCard.hidden=true; lastSegments=[];
+  partEls.clear(); participantsEl.innerHTML='<span class="muted">尚無</span>';
+  firstCaption=false; lastSegCount=0; if(logEl) logEl.innerHTML="";
+  logEvent("加入會議「"+t+"」· "+(mode==="device"?"我的麥克風("+name+")":"房間麥克風")+" · "+(compute==="cuda"?"GPU(GB10-DGX)":"CPU"));
+  startCapture();
+}
+function leave(){ logEvent("離開會議"); teardown(); meetingEl.hidden=true; lobby.hidden=false; loadMeetings(); status("已離開會議"); }
+
+// ---------------- WebSocket ----------------
+function wsUrl(){
+  const p=new URLSearchParams({id:meetingId, track:trackId, name, mode, device:compute, title});
+  return (location.protocol==="https:"?"wss":"ws")+"://"+location.host+"/ws/meeting?"+p.toString();
+}
+function connect(){
+  wantOpen=true; ws=new WebSocket(wsUrl()); ws.binaryType="arraybuffer";
+  ws.onopen=()=>{ connDot.classList.add("on"); connEl.textContent="已連線"; connEl.className="conn on"; logEvent("WebSocket 已連線");
+    if(mode==="room" && spkNum.value) wsSend({type:"set_speakers",track:trackId,n:+spkNum.value}); };
+  ws.onclose=()=>{ connDot.classList.remove("on"); connEl.textContent="已斷線"; connEl.className="conn off";
+    logEvent("WebSocket 斷線"+(wantOpen?",1.5 秒後重連…":"")); if(wantOpen) setTimeout(connect,1500); };
+  ws.onmessage=(e)=>{ const m=JSON.parse(e.data);
+    if(m.type==="caption"){ if(!firstCaption){firstCaption=true; logEvent("首次即時字幕出現");} showLive(m.key,m.label,m.text); return; }
+    clearLive(); render(m); };
+}
+function wsSend(o){ if(ws&&ws.readyState===1) ws.send(JSON.stringify(o)); }
+
+// ---------------- render ----------------
+function showLive(key,label,text){
+  let el=liveLines[key];
+  if(!el){ el=document.createElement("div"); el.className="liveline"; el.innerHTML='<span class="livedot"></span><span class="lv-l"></span><span class="lv-t"></span>'; liveWrap.appendChild(el); liveLines[key]=el; }
+  el.querySelector(".lv-l").textContent=label; el.querySelector(".lv-l").style.color=hashKey(key);
+  el.querySelector(".lv-t").textContent=text;
+}
+function clearLive(){ liveWrap.innerHTML=""; liveLines={}; }
+
+function render(m){
+  if(m.title) mtitle.textContent=m.title;
+  if(m.segments){ lastSegments=m.segments; renderTranscript(m.segments); if(m.segments.length) sumBtn.disabled=false;
+    if(m.segments.length>lastSegCount){ logEvent("逐字稿更新:共 "+m.segments.length+" 段"); lastSegCount=m.segments.length; } }
+  renderParticipants(m);
+}
+// Incremental render so the ~6s transcript refresh never destroys a name input
+// you're typing into. Existing chips are updated in place; an input that is
+// currently focused (being edited) keeps its half-typed value untouched.
+function renderParticipants(m){
+  const map=new Map();
+  (m.participants||[]).forEach(p=>{ if(p.mode==="device") map.set(p.track,{key:p.track,label:p.name,edit:false}); });
+  (m.segments||[]).forEach(s=>{ if(!map.has(s.key)) map.set(s.key,{key:s.key,label:s.label,edit:s.key.includes(":")}); });
+  if(!map.size){ if(partEls.size){ partEls.clear(); participantsEl.innerHTML='<span class="muted">尚無</span>'; } return; }
+  const ph=participantsEl.querySelector(".muted"); if(ph) ph.remove();
+  for(const [k,rec] of partEls){ if(!map.has(k)){ rec.wrap.remove(); partEls.delete(k); } }  // drop stale
+  for(const it of map.values()){
+    let rec=partEls.get(it.key);
+    if(!rec){
+      const w=document.createElement("div"); w.className="spk";
+      const sw=document.createElement("span"); sw.className="swatch"; sw.style.background=hashKey(it.key);
+      if(it.edit){
+        const inp=document.createElement("input"); inp.value=it.label;
+        inp.addEventListener("change",()=>{ const v=inp.value.trim(); if(v){ const [tk,sid]=it.key.split(":"); wsSend({type:"rename",track:tk,speaker_id:+sid,name:v}); logEvent("講者改名 → "+v); }});
+        w.append(sw,inp); rec={wrap:w,input:inp};
+      } else { const t=document.createElement("span"); t.textContent=it.label; w.append(sw,t); rec={wrap:w,label:t}; }
+      participantsEl.appendChild(w); partEls.set(it.key,rec);
+    } else if(rec.input){
+      if(document.activeElement!==rec.input) rec.input.value=it.label;   // don't clobber active edit
+    } else if(rec.label){ rec.label.textContent=it.label; }
+  }
+}
+function renderTranscript(segs){
+  if(!segs.length) return;
+  transcriptEl.innerHTML="";
+  segs.forEach(s=>{ const row=document.createElement("div"); row.className="seg";
+    const chip=document.createElement("span"); chip.className="chip"; chip.style.background=hashKey(s.key); chip.textContent=s.label;
+    const t=document.createElement("span"); t.className="t"; t.textContent=s.text;
+    row.append(chip,t); transcriptEl.appendChild(row); });
+  transcriptEl.scrollTop=transcriptEl.scrollHeight;
+}
+
+// ---------------- audio ----------------
+function downsample(buf,inSr,outSr){ if(outSr>=inSr)return buf; const r=inSr/outSr,n=Math.floor(buf.length/r),o=new Float32Array(n);
+  for(let i=0;i<n;i++){ const a=Math.floor(i*r),b=Math.min(buf.length,Math.floor((i+1)*r)); let s=0,c=0; for(let j=a;j<b;j++){s+=buf[j];c++;} o[i]=c?s/c:0; } return o; }
+function flush(){ if(!sendLen||!ws||ws.readyState!==1){ sendBuf=[]; sendLen=0; return; }
+  const pcm=new Int16Array(sendLen); let o=0; for(const c of sendBuf){pcm.set(c,o);o+=c.length;} ws.send(pcm.buffer); sendBuf=[]; sendLen=0; }
+
+async function startCapture(){
+  if(!window.isSecureContext){ status("需 HTTPS(或 localhost)才能用麥克風。","err"); logEvent("錯誤:非安全環境,無法取用麥克風"); return; }
+  logEvent("要求麥克風授權…");
+  try{ stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}}); }
+  catch(e){ status("無法取得麥克風:"+e.message,"err"); logEvent("麥克風取得失敗:"+e.message); return; }
+  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  if(audioCtx.state!=="running"){ try{ await audioCtx.resume(); }catch(_){} }
+  srcSr=audioCtx.sampleRate; source=audioCtx.createMediaStreamSource(stream); processor=audioCtx.createScriptProcessor(4096,1,1);
+  processor.onaudioprocess=(e)=>{ if(!capturing())return;
+    const ds=downsample(e.inputBuffer.getChannelData(0),srcSr,TARGET_SR);
+    const i16=new Int16Array(ds.length); for(let i=0;i<ds.length;i++){const v=Math.max(-1,Math.min(1,ds[i]));i16[i]=v<0?v*0x8000:v*0x7fff;}
+    sendBuf.push(i16); sendLen+=i16.length; if(sendLen>=FLUSH_SAMPLES) flush(); };
+  source.connect(processor); processor.connect(audioCtx.destination);
+  started=true; paused=false; elapsed=0;
+  recBtn.classList.add("recording"); recLabel.textContent="暫停"; connDot.classList.add("rec");
+  logEvent("麥克風已啟用("+Math.round(srcSr/1000)+"kHz→16kHz),開始收音");
+  status("會議進行中,請開始說話…"); connect();
+  clearInterval(tickTimer); tickTimer=setInterval(()=>{ if(capturing()){elapsed+=0.5; timerEl.textContent=fmt(elapsed);} },500);
+}
+function recClick(){ if(!started){ startCapture(); return; }
+  if(!paused){ paused=true; flush(); recLabel.textContent="繼續"; connDot.classList.remove("rec"); status("已暫停"); logEvent("暫停會議"); }
+  else { paused=false; recLabel.textContent="暫停"; connDot.classList.add("rec"); status("會議進行中…"); logEvent("繼續會議"); } }
+function teardown(){ started=false; paused=false; wantOpen=false; clearInterval(tickTimer);
+  try{source.disconnect();processor.disconnect();}catch(_){}
+  if(stream)stream.getTracks().forEach(t=>t.stop()); if(audioCtx)audioCtx.close(); if(ws)ws.close();
+  connDot.classList.remove("rec","on"); recBtn.classList.remove("recording"); recLabel.textContent="開始"; clearLive(); timerEl.textContent="00:00"; sumBtn.disabled=true; }
+
+// ---------------- summary + TTS ----------------
+async function generateSummary(){
+  wsSend({type:"finalize"}); status("整理會議摘要中…","busy"); sumBtn.disabled=true;
+  logEvent("生成摘要:送出 finalize,定稿逐字稿…");
+  await new Promise(r=>setTimeout(r,1500));
+  const lines=(lastSegments||[]).map(s=>s.label+"："+s.text).join("\n");
+  if(!lines){ status("目前沒有可摘要的逐字稿。","err"); logEvent("無逐字稿可摘要"); sumBtn.disabled=false; return; }
+  summaryCard.hidden=false; summaryEl.textContent="(產生中…)";
+  try{
+    logEvent("送出 LLM 摘要(qwen3-35b)…"); let t0=Date.now();
+    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      model:"qwen3-35b",temperature:0.3,max_tokens:800,
+      messages:[{role:"system",content:"你是會議記錄助理。根據以下含講者標籤的逐字稿,整理成繁體中文會議重點摘要(條列),必要時標明哪位講者,精簡扼要,只輸出摘要。"},{role:"user",content:lines}]})});
+    if(!r.ok) throw new Error("LLM "+r.status);
+    const d=await r.json(); summaryEl.textContent=(d.choices?.[0]?.message?.content||"").trim();
+    logEvent("摘要完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒");
+    status("合成語音中(首次較久)…","busy");
+    logEvent("送出語音合成(cosyvoice3)…"); t0=Date.now();
+    const tr=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"cosyvoice3",voice:"default",input:summaryEl.textContent,response_format:"wav"})});
+    if(!tr.ok) throw new Error("TTS "+tr.status);
+    player.src=URL.createObjectURL(await tr.blob()); player.play().catch(()=>{});
+    logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒,開始播放");
+    status("摘要完成。");
+  }catch(e){ status("摘要/朗讀失敗:"+e.message,"err"); logEvent("摘要/朗讀失敗:"+e.message); }
+  finally{ sumBtn.disabled=false; }
+}
+
+// ---------------- wire ----------------
+createBtn.addEventListener("click",createMeeting);
+refreshBtn.addEventListener("click",loadMeetings);
+recBtn.addEventListener("click",recClick);
+sumBtn.addEventListener("click",generateSummary);
+leaveBtn.addEventListener("click",leave);
+spkNum.addEventListener("change",()=>{ const n=spkNum.value?+spkNum.value:null; wsSend({type:"set_speakers",track:trackId,n}); logEvent("設定人數 = "+(n||"自動")); });
+nameInp.value=localStorage.getItem("vm_name")||"";
+loadMeetings();
+setInterval(()=>{ if(lobby.hidden===false) loadMeetings(); }, 5000);  // refresh lobby list while waiting

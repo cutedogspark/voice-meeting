@@ -1,0 +1,77 @@
+# voice-meeting — nginx site (TEMPLATE).
+#
+# Serves the meeting front-end and proxies:
+#   /meetings, /ws/ -> meeting backend (__BACKEND_HOST__:8014)  [HTTP + WebSocket]
+#   /api/*          -> LiteLLM gateway (__LITELLM_HOST__:4000), bearer key
+#                      injected server-side so it never reaches the browser
+#
+# DEPLOY:
+#   1. Copy to your nginx sites dir (e.g. /etc/nginx/sites-enabled/voice-meeting.conf).
+#   2. Replace the __PLACEHOLDERS__ below with your real values (see .env.example):
+#        __PUBLIC_DOMAIN__   your hostname (e.g. meeting.example.com)
+#        __BACKEND_HOST__    where the meeting backend listens (e.g. 127.0.0.1 or a private IP)
+#        __LITELLM_HOST__    LiteLLM/OpenAI-compatible gateway host
+#        __WEBROOT__         static files dir (e.g. /var/www/voice-meeting)
+#        __LITELLM_KEY__     a scoped LiteLLM virtual key (keep secret)
+#   3. nginx -t && systemctl reload nginx
+#
+# This template uses a plain `listen 443 ssl` server. Adapt the listen/TLS lines
+# to your own setup (e.g. an upstream SNI stream router) if needed.
+
+server {
+    listen 80;
+    server_name __PUBLIC_DOMAIN__;
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    server_name __PUBLIC_DOMAIN__;
+
+    ssl_certificate     /etc/letsencrypt/live/__PUBLIC_DOMAIN__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__PUBLIC_DOMAIN__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    set $litellm_key "__LITELLM_KEY__";
+
+    root __WEBROOT__;
+    index index.html;
+    # Always revalidate so updates reach returning visitors (no stale JS).
+    location / { try_files $uri /index.html; add_header Cache-Control "no-cache"; }
+    gzip on; gzip_types text/css application/javascript;
+
+    client_max_body_size 25m;
+    proxy_read_timeout 120s;
+    proxy_send_timeout 120s;
+
+    # --- meeting backend: lobby list + manual cleanup
+    #     (GET /meetings -> JSON, DELETE /meetings/<id>) ---
+    location /meetings {
+        proxy_pass http://__BACKEND_HOST__:8014;
+        proxy_set_header Host $host;
+    }
+
+    # --- meeting backend: WebSocket (long-lived) ---
+    location /ws/ {
+        proxy_pass http://__BACKEND_HOST__:8014;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # --- LLM summary / TTS via LiteLLM (key injected, never sent to browser) ---
+    location = /api/chat {
+        proxy_pass http://__LITELLM_HOST__:4000/v1/chat/completions;
+        proxy_set_header Authorization "Bearer $litellm_key";
+        proxy_set_header Host $host;
+    }
+    location = /api/tts {
+        proxy_pass http://__LITELLM_HOST__:4000/v1/audio/speech;
+        proxy_set_header Authorization "Bearer $litellm_key";
+        proxy_set_header Host $host;
+    }
+}

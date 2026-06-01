@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>即時會議轉錄 · 多人多麥克風</title>
+  <link rel="stylesheet" href="style.css?v=10" />
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1>即時會議轉錄 <span class="dot" id="connDot"></span></h1>
+      <p class="sub">多人各自麥克風加入同一場會議,或一支麥克風靠聲紋分人。全程 <strong>GB10 地端模型</strong>。</p>
+    </header>
+
+    <!-- ===== 大廳 ===== -->
+    <section class="card" id="lobby">
+      <h2>加入會議</h2>
+      <div class="lobbyrow">
+        <label>你的名字 <input id="name" placeholder="例如 Gary" /></label>
+        <label>麥克風模式
+          <select id="mode">
+            <option value="room">房間麥克風 · 一支收多人(聲紋自動分人)</option>
+            <option value="device">我的麥克風 · 每人各自一支(最準)</option>
+          </select>
+        </label>
+        <label>運算
+          <select id="device"><option value="cuda">GPU (GB10-DGX)</option><option value="cpu">CPU</option></select>
+        </label>
+      </div>
+      <div class="lobbyrow">
+        <input id="newTitle" placeholder="新會議名稱(例如 週會)" />
+        <button id="createBtn" class="rec" type="button">建立並加入</button>
+        <button id="refreshBtn" class="ghost" type="button">重新整理清單</button>
+      </div>
+      <h2 style="margin-top:16px">進行中的會議</h2>
+      <div id="meetingList"><span class="muted">載入中…</span></div>
+    </section>
+
+    <!-- ===== 會議中 ===== -->
+    <section id="meeting" hidden>
+      <section class="card bar">
+        <button id="recBtn" class="rec" type="button"><span class="ico"></span><span class="label">開始</span></button>
+        <button id="sumBtn" class="ghost" type="button" disabled>生成摘要</button>
+        <button id="leaveBtn" class="ghost" type="button">離開會議</button>
+        <label class="spkcount" id="spkWrap">人數
+          <select id="spkNum"><option value="">自動</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select>
+        </label>
+        <div class="timer" id="timer">00:00</div>
+        <div class="conn" id="conn">未連線</div>
+        <div class="mid" id="mid"></div>
+      </section>
+
+      <section class="card">
+        <h2>參與者 <small id="mtitle"></small></h2>
+        <div class="speakers" id="participants"><span class="muted">尚無</span></div>
+      </section>
+
+      <section class="card">
+        <h2>逐字稿 <small>FunASR · 繁中 · 多軌合併</small></h2>
+        <div class="transcript" id="transcript"><span class="muted">開始說話後即時出現…</span></div>
+        <div class="liveWrap" id="liveWrap"></div>
+      </section>
+
+      <section class="card" id="summaryCard" hidden>
+        <h2>會議摘要 <small>qwen3-35b</small></h2>
+        <div class="box" id="summary"></div>
+        <audio id="player" controls></audio>
+      </section>
+
+      <section class="card">
+        <h2>記錄 <small>各階段動作與時間</small></h2>
+        <div class="log" id="log"></div>
+      </section>
+    </section>
+
+    <p class="status" id="status"></p>
+    <footer>多人多麥克風 / 單麥聲紋 · 資料不出境<br/>
+      <span class="ver">voice-meeting v1.0 · 作者 Gary</span></footer>
+  </main>
+  <script src="app.js?v=10"></script>
+</body>
+</html>

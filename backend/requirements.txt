@@ -1,0 +1,6 @@
+# Meeting backend runtime deps (install into your model/ASR venv).
+# funasr + torch/torchaudio + modelscope + soundfile/librosa/numpy are expected
+# to be present in that venv already (see deploy/start-meeting.sh + .env.example).
+fastapi>=0.115
+uvicorn[standard]>=0.32
+opencc-python-reimplemented>=0.1.7

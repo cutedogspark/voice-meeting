@@ -1,0 +1,67 @@
+:root{--bg:#0b0e14;--card:#151a23;--card2:#1b212d;--line:#283040;--fg:#e6e9ef;--mut:#9aa4b2;--accent:#5b8cff;--rec:#ff4d5e;--ok:#36d399;}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:radial-gradient(1200px 600px at 50% -10%,#18213a,var(--bg) 55%);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;min-height:100vh}
+.wrap{max-width:900px;margin:0 auto;padding:28px 16px 56px}
+header h1{font-size:28px;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+.dot{width:10px;height:10px;border-radius:50%;background:#6b7280;transition:background .3s}
+.dot.on{background:var(--ok);box-shadow:0 0 12px var(--ok)}
+.dot.rec{background:var(--rec);box-shadow:0 0 12px var(--rec);animation:pulse 1.1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.sub{color:var(--mut);margin:0 0 20px}.sub strong{color:var(--fg)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}
+.card h2{font-size:15px;margin:0 0 12px;display:flex;gap:8px;align-items:baseline}.card h2 small{color:var(--accent);font-size:12px;font-weight:600}
+.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+button.rec{display:inline-flex;align-items:center;gap:9px;background:var(--rec);color:#fff;border:0;border-radius:999px;padding:12px 20px;font-size:15px;font-weight:700;cursor:pointer}
+button.rec.recording{background:var(--card2);border:1px solid var(--rec)}
+button.rec .ico{width:13px;height:13px;border-radius:3px;background:#fff}
+button.rec.recording .ico{border-radius:50%;background:var(--rec)}
+button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:11px 16px;cursor:pointer;font-size:14px}
+button:disabled{opacity:.5;cursor:not-allowed}
+.spkcount{color:var(--mut);font-size:14px;display:flex;align-items:center;gap:6px}
+.spkcount select{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.timer{font-variant-numeric:tabular-nums;font-size:18px;color:var(--mut)}
+.conn{font-size:13px;color:var(--mut);margin-left:auto}.conn.on{color:var(--ok)}.conn.off{color:var(--rec)}
+.mid{font-size:11px;color:#5b6473;font-family:ui-monospace,monospace}
+.speakers{display:flex;flex-wrap:wrap;gap:10px}
+.spk{display:flex;align-items:center;gap:7px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px 10px}
+.swatch{width:12px;height:12px;border-radius:3px;flex:none}
+.spk input{background:transparent;border:0;border-bottom:1px dashed var(--line);color:var(--fg);font-size:14px;width:7em;padding:2px 0}
+.spk input:focus{outline:0;border-bottom-color:var(--accent)}
+.transcript{display:flex;flex-direction:column;gap:10px;min-height:120px;max-height:50vh;overflow:auto}
+.seg{display:flex;gap:10px;align-items:flex-start}
+.chip{flex:none;font-size:12px;font-weight:700;color:#fff;border-radius:999px;padding:2px 10px;margin-top:2px;white-space:nowrap}
+.seg .t{white-space:pre-wrap;word-break:break-word}
+.liveline{display:flex;align-items:center;gap:8px;margin-top:10px;padding:10px 12px;background:rgba(91,140,255,.08);border:1px dashed var(--accent);border-radius:10px;color:var(--fg)}
+.livedot{width:9px;height:9px;border-radius:50%;background:var(--accent);flex:none;animation:pulse 1s infinite}
+.livetxt{font-size:15px}.livetxt:empty::before{content:"即時辨識中…";color:var(--mut)}
+.box{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:14px;white-space:pre-wrap;min-height:80px}
+#player{width:100%;margin-top:12px}
+.status{color:var(--mut);font-size:14px;min-height:20px}.status.err{color:var(--rec)}
+.muted{color:var(--mut)}
+footer{color:var(--mut);font-size:12px;text-align:center;margin-top:24px}
+
+.ver{color:#5b6473;font-size:11px}
+
+/* ===== lobby ===== */
+.lobbyrow{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:12px}
+.lobbyrow label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
+.lobbyrow input,.lobbyrow select{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:9px 11px;font-size:14px;min-width:160px}
+.lobbyrow input:focus,.lobbyrow select:focus{outline:0;border-color:var(--accent)}
+#meetingList{display:flex;flex-direction:column;gap:8px}
+.mrow{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.mrow b{font-weight:700}
+.mrow-acts{display:flex;gap:6px;flex:none}
+button.ghost.danger{color:#f4a0a8;border-color:rgba(248,114,114,.4)}
+button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--rec)}
+/* ===== live captions (per track) ===== */
+.liveWrap{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.liveline{display:flex;align-items:center;gap:8px;padding:9px 12px;background:rgba(91,140,255,.08);border:1px dashed var(--accent);border-radius:10px}
+.lv-l{font-weight:700;font-size:13px;flex:none;white-space:nowrap}
+.lv-t{font-size:15px;word-break:break-word}.lv-t:empty::before{content:"即時辨識中…";color:var(--mut)}
+.status.busy{color:var(--accent)}
+/* ===== activity log ===== */
+.log{display:flex;flex-direction:column;gap:2px;max-height:30vh;overflow:auto;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.logline{display:flex;gap:8px;padding:2px 0;border-bottom:1px solid rgba(40,48,64,.4)}
+.logline .lt{color:var(--accent);flex:none;font-variant-numeric:tabular-nums}
+.logline .lm{color:var(--fg);word-break:break-word}
+.log:empty::before{content:"加入會議後,各階段動作會記錄在這裡。";color:var(--mut);font-family:system-ui}
