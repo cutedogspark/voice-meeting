@@ -163,6 +163,6 @@ voice-meeting/
 
 ---
 
-## 9. 現況
-- 設計已核准(`docs/design.md`)。
-- FunASR aarch64 可行性 de-risk 進行中 → 通過後依序實作 backend → frontend → 部署。
+## 9. 授權
+
+[MIT](LICENSE) © 2026 Gary
