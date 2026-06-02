@@ -251,7 +251,9 @@ async function speakSummary(text, seq){
   if(!text || text.startsWith("(")) return;
   logEvent("送出語音合成(cosyvoice3)…"); const t0=Date.now();
   try{
-    const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 45000);
+    // CosyVoice runs on CPU (slow, ~1s/char) — allow a long timeout since this
+    // is background and non-blocking; it just won't play if it runs over.
+    const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 240000);
     const tr=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({model:"cosyvoice3",voice:"default",input:text,response_format:"wav"}),signal:ctl.signal});
     clearTimeout(to);
