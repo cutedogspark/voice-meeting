@@ -11,7 +11,7 @@ const lobby=$("lobby"), nameInp=$("name"), modeSel=$("mode"), devSel=$("device")
       newTitle=$("newTitle"), createBtn=$("createBtn"), refreshBtn=$("refreshBtn"), meetingList=$("meetingList");
 // meeting
 const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(".label"),
-      sumBtn=$("sumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
+      sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
       connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
       participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
       summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), player=$("player"), statusEl=$("status"),
@@ -21,6 +21,7 @@ let name="", mode="room", compute="cuda", meetingId="", trackId="", title="";
 let ws=null, wantOpen=false, audioCtx, source, processor, stream;
 let started=false, paused=false, srcSr=48000, sendBuf=[], sendLen=0;
 let lastSegments=[], elapsed=0, tickTimer=null, liveLines={}, firstCaption=false, lastSegCount=0;
+let summarizing=false;   // guard so generate / re-summarise don't overlap
 const partEls=new Map();   // participant chip elements by key (incremental render)
 
 function hashKey(k){ let h=0; for(let i=0;i<k.length;i++) h=(h*31+k.charCodeAt(i))|0; return COLORS[Math.abs(h)%COLORS.length]; }
@@ -106,7 +107,7 @@ function join(mid, t){
   meetingId=mid; title=t; trackId=genId("t");
   lobby.hidden=true; meetingEl.hidden=false; midEl.textContent=mid; mtitle.textContent=t;
   spkWrap.style.display = mode==="room" ? "" : "none";   // 人數只有房間模式有意義
-  transcriptEl.innerHTML='<span class="muted">開始說話後即時出現…</span>'; summaryCard.hidden=true; lastSegments=[];
+  transcriptEl.innerHTML='<span class="muted">開始說話後即時出現…</span>'; summaryCard.hidden=true; lastSegments=[]; if(resumBtn) resumBtn.disabled=true;
   partEls.clear(); participantsEl.innerHTML='<span class="muted">尚無</span>';
   firstCaption=false; lastSegCount=0; if(logEl) logEl.innerHTML="";
   logEvent("加入會議「"+t+"」· "+(mode==="device"?"我的麥克風("+name+")":"房間麥克風")+" · "+(compute==="cuda"?"GPU(GB10-DGX)":"CPU"));
@@ -142,7 +143,7 @@ function clearLive(){ liveWrap.innerHTML=""; liveLines={}; }
 
 function render(m){
   if(m.title) mtitle.textContent=m.title;
-  if(m.segments){ lastSegments=m.segments; renderTranscript(m.segments); if(m.segments.length) sumBtn.disabled=false;
+  if(m.segments){ lastSegments=m.segments; renderTranscript(m.segments); if(m.segments.length) sumBtn.disabled=false; updateResumState();
     if(m.segments.length>lastSegCount){ logEvent("逐字稿更新:共 "+m.segments.length+" 段"); lastSegCount=m.segments.length; } }
   renderParticipants(m);
 }
@@ -213,14 +214,15 @@ function recClick(){ if(!started){ startCapture(); return; }
 function teardown(){ started=false; paused=false; wantOpen=false; clearInterval(tickTimer);
   try{source.disconnect();processor.disconnect();}catch(_){}
   if(stream)stream.getTracks().forEach(t=>t.stop()); if(audioCtx)audioCtx.close(); if(ws)ws.close();
-  connDot.classList.remove("rec","on"); recBtn.classList.remove("recording"); recLabel.textContent="開始"; clearLive(); timerEl.textContent="00:00"; sumBtn.disabled=true; }
+  connDot.classList.remove("rec","on"); recBtn.classList.remove("recording"); recLabel.textContent="開始"; clearLive(); timerEl.textContent="00:00"; sumBtn.disabled=true; if(resumBtn) resumBtn.disabled=true; }
 
 // ---------------- summary + TTS ----------------
 // Generic fallback prompt — only used if the backend template endpoint is
 // unreachable, so summary never fully breaks. Normal path uses the chosen
 // template assembled by the backend (single source of truth).
 function fallbackBody(lines){
-  return {model:"qwen3-35b",temperature:0.3,max_tokens:800,
+  return {model:"qwen3-35b",temperature:0.3,max_tokens:5000,
+    chat_template_kwargs:{enable_thinking:false},   // keep qwen3 thinking off here too
     messages:[{role:"system",content:"你是會議記錄助理。根據以下含講者標籤的逐字稿,整理成繁體中文會議重點摘要(條列),必要時標明哪位講者,精簡扼要,只輸出摘要。"},{role:"user",content:lines}]};
 }
 async function buildSummaryBody(tmpl, lines){
@@ -232,15 +234,19 @@ async function buildSummaryBody(tmpl, lines){
   logEvent("模板服務無回應,改用通用摘要模板");
   return fallbackBody(lines);
 }
-async function generateSummary(){
-  wsSend({type:"finalize"}); status("整理會議摘要中…","busy"); sumBtn.disabled=true;
-  const tmpl=sumTmpl.value||"project", tmplLabel=templateName[tmpl]||tmpl;
-  logEvent("生成摘要(模板:"+tmplLabel+"):送出 finalize,定稿逐字稿…");
-  await new Promise(r=>setTimeout(r,1500));
-  const lines=(lastSegments||[]).map(s=>s.label+"："+s.text).join("\n");
-  if(!lines){ status("目前沒有可摘要的逐字稿。","err"); logEvent("無逐字稿可摘要"); sumBtn.disabled=false; return; }
+// transcript lines currently held by the client; this IS the finalized 逐字稿
+// once finalize has run, so re-summarising reuses it without re-recording.
+function transcriptLines(){ return (lastSegments||[]).map(s=>s.label+"："+s.text).join("\n"); }
+// enable 「重新摘要」 whenever there's a transcript to summarise.
+function updateResumState(){ if(resumBtn) resumBtn.disabled = summarizing || !(lastSegments && lastSegments.length); }
+
+// Core: take a template + transcript lines, get the summary, update the card + TTS.
+async function runSummary(tmpl, lines){
+  const tmplLabel=templateName[tmpl]||tmpl;
+  summarizing=true; sumBtn.disabled=true; if(resumBtn) resumBtn.disabled=true;
   summaryCard.hidden=false; summaryEl.textContent="(產生中…)";
   if(sumMeta) sumMeta.textContent="qwen3-35b · "+tmplLabel;
+  status("整理會議摘要中…","busy");
   try{
     const body=await buildSummaryBody(tmpl, lines);
     logEvent("送出 LLM 摘要(qwen3-35b,模板:"+tmplLabel+")…"); let t0=Date.now();
@@ -256,7 +262,31 @@ async function generateSummary(){
     logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒,開始播放");
     status("摘要完成。");
   }catch(e){ status("摘要/朗讀失敗:"+e.message,"err"); logEvent("摘要/朗讀失敗:"+e.message); }
-  finally{ sumBtn.disabled=false; }
+  finally{ summarizing=false; sumBtn.disabled=false; updateResumState(); }
+}
+
+// 「生成摘要」: finalize the transcript first, then summarise with the chosen template.
+async function generateSummary(){
+  if(summarizing) return;
+  wsSend({type:"finalize"}); status("整理會議摘要中…","busy"); sumBtn.disabled=true;
+  const tmpl=sumTmpl.value||"project", tmplLabel=templateName[tmpl]||tmpl;
+  logEvent("生成摘要(模板:"+tmplLabel+"):送出 finalize,定稿逐字稿…");
+  await new Promise(r=>setTimeout(r,1500));
+  const lines=transcriptLines();
+  if(!lines){ status("目前沒有可摘要的逐字稿。","err"); logEvent("無逐字稿可摘要"); sumBtn.disabled=false; updateResumState(); return; }
+  await runSummary(tmpl, lines);
+}
+
+// 「重新摘要」: reuse the already-finalized transcript with the currently selected
+// template — no re-recording, no re-finalize. Also triggered when the template
+// dropdown changes while a summary is already on screen.
+async function resummarize(){
+  if(summarizing) return;
+  const lines=transcriptLines();
+  if(!lines){ status("目前沒有可重新摘要的逐字稿,請先生成摘要。","err"); return; }
+  const tmpl=sumTmpl.value||"project";
+  logEvent("重新摘要(模板:"+(templateName[tmpl]||tmpl)+",沿用同一份逐字稿)");
+  await runSummary(tmpl, lines);
 }
 
 // ---------------- wire ----------------
@@ -264,7 +294,13 @@ createBtn.addEventListener("click",createMeeting);
 refreshBtn.addEventListener("click",loadMeetings);
 recBtn.addEventListener("click",recClick);
 sumBtn.addEventListener("click",generateSummary);
-sumTmpl.addEventListener("change",()=>{ localStorage.setItem("vm_template",sumTmpl.value); logEvent("摘要模板 → "+(templateName[sumTmpl.value]||sumTmpl.value)); });
+resumBtn.addEventListener("click",resummarize);
+sumTmpl.addEventListener("change",()=>{
+  localStorage.setItem("vm_template",sumTmpl.value);
+  logEvent("摘要模板 → "+(templateName[sumTmpl.value]||sumTmpl.value));
+  // already produced a summary + still have the transcript → re-summarise now.
+  if(!summaryCard.hidden && lastSegments && lastSegments.length && !summarizing) resummarize();
+});
 leaveBtn.addEventListener("click",leave);
 spkNum.addEventListener("change",()=>{ const n=spkNum.value?+spkNum.value:null; wsSend({type:"set_speakers",track:trackId,n}); logEvent("設定人數 = "+(n||"自動")); });
 nameInp.value=localStorage.getItem("vm_name")||"";
