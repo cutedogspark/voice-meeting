@@ -1,7 +1,7 @@
 # voice-meeting — nginx site (TEMPLATE).
 #
 # Serves the meeting front-end and proxies:
-#   /meetings, /ws/ -> meeting backend (__BACKEND_HOST__:8014)  [HTTP + WebSocket]
+#   /meetings, /summary/, /ws/ -> meeting backend (__BACKEND_HOST__:8014)  [HTTP + WebSocket]
 #   /api/*          -> LiteLLM gateway (__LITELLM_HOST__:4000), bearer key
 #                      injected server-side so it never reaches the browser
 #
@@ -48,6 +48,13 @@ server {
     # --- meeting backend: lobby list + manual cleanup
     #     (GET /meetings -> JSON, DELETE /meetings/<id>) ---
     location /meetings {
+        proxy_pass http://__BACKEND_HOST__:8014;
+        proxy_set_header Host $host;
+    }
+
+    # --- meeting backend: summary templates (dropdown list + prompt assembly)
+    #     (GET /summary/templates, POST /summary/messages) ---
+    location /summary/ {
         proxy_pass http://__BACKEND_HOST__:8014;
         proxy_set_header Host $host;
     }

@@ -17,8 +17,9 @@ button.rec .ico{width:13px;height:13px;border-radius:3px;background:#fff}
 button.rec.recording .ico{border-radius:50%;background:var(--rec)}
 button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:11px 16px;cursor:pointer;font-size:14px}
 button:disabled{opacity:.5;cursor:not-allowed}
-.spkcount{color:var(--mut);font-size:14px;display:flex;align-items:center;gap:6px}
-.spkcount select{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.spkcount,.tmpl{color:var(--mut);font-size:14px;display:flex;align-items:center;gap:6px}
+.spkcount select,.tmpl select{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.tmpl select{max-width:11em}
 .timer{font-variant-numeric:tabular-nums;font-size:18px;color:var(--mut)}
 .conn{font-size:13px;color:var(--mut);margin-left:auto}.conn.on{color:var(--ok)}.conn.off{color:var(--rec)}
 .mid{font-size:11px;color:#5b6473;font-family:ui-monospace,monospace}

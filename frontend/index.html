@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>即時會議轉錄 · 多人多麥克風</title>
-  <link rel="stylesheet" href="style.css?v=10" />
+  <link rel="stylesheet" href="style.css?v=11" />
 </head>
 <body>
   <main class="wrap">
@@ -41,6 +41,9 @@
     <section id="meeting" hidden>
       <section class="card bar">
         <button id="recBtn" class="rec" type="button"><span class="ico"></span><span class="label">開始</span></button>
+        <label class="tmpl" id="tmplWrap">摘要模板
+          <select id="sumTmpl"><option value="">載入中…</option></select>
+        </label>
         <button id="sumBtn" class="ghost" type="button" disabled>生成摘要</button>
         <button id="leaveBtn" class="ghost" type="button">離開會議</button>
         <label class="spkcount" id="spkWrap">人數
@@ -63,7 +66,7 @@
       </section>
 
       <section class="card" id="summaryCard" hidden>
-        <h2>會議摘要 <small>qwen3-35b</small></h2>
+        <h2>會議摘要 <small id="sumMeta">qwen3-35b</small></h2>
         <div class="box" id="summary"></div>
         <audio id="player" controls></audio>
       </section>
@@ -78,6 +81,6 @@
     <footer>多人多麥克風 / 單麥聲紋 · 資料不出境<br/>
       <span class="ver">voice-meeting v1.0 · 作者 Gary</span></footer>
   </main>
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

@@ -22,6 +22,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 import diarize
 import stream_asr
+import templates
 from session import _to_traditional
 from meeting import Meeting
 
@@ -132,6 +133,27 @@ async def _startup():
 @app.get("/health")
 def health():
     return {"status": "ok", "meetings": len(_meetings)}
+
+
+@app.get("/summary/templates")
+def summary_templates():
+    """摘要模板 list for the front-end dropdown (key/name/description only)."""
+    return {"templates": templates.list_templates(), "default": templates.DEFAULT_TEMPLATE}
+
+
+@app.post("/summary/messages")
+async def summary_messages(payload: dict):
+    """Assemble the LLM chat body for a chosen template + transcript.
+
+    Body: {"template": "<key>", "transcript": "講者:內容\\n..."}. Returns a
+    ready-to-send LiteLLM /api/chat body (model/temperature/max_tokens/messages).
+    The backend owns the template prompt; the browser only relays the result.
+    """
+    transcript = (payload.get("transcript") or "").strip()
+    if not transcript:
+        return {"error": "empty transcript"}
+    template = payload.get("template") or templates.DEFAULT_TEMPLATE
+    return templates.build_messages(template, transcript)
 
 
 @app.get("/meetings")

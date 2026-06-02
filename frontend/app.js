@@ -11,10 +11,10 @@ const lobby=$("lobby"), nameInp=$("name"), modeSel=$("mode"), devSel=$("device")
       newTitle=$("newTitle"), createBtn=$("createBtn"), refreshBtn=$("refreshBtn"), meetingList=$("meetingList");
 // meeting
 const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(".label"),
-      sumBtn=$("sumBtn"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
+      sumBtn=$("sumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
       connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
       participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
-      summaryCard=$("summaryCard"), summaryEl=$("summary"), player=$("player"), statusEl=$("status"),
+      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), player=$("player"), statusEl=$("status"),
       logEl=$("log");
 
 let name="", mode="room", compute="cuda", meetingId="", trackId="", title="";
@@ -37,6 +37,35 @@ function logEvent(msg){
   const li=document.createElement("div"); li.className="logline";
   li.innerHTML='<span class="lt">'+nowStr()+'</span><span class="lm">'+esc(msg)+'</span>';
   logEl.appendChild(li); logEl.scrollTop=logEl.scrollHeight;
+}
+
+// ---------------- summary templates (摘要模板下拉) ----------------
+// Source of truth is the backend (/summary/templates); this fallback only keeps
+// the dropdown usable if that fetch fails. Keys must match backend/templates.py.
+const TEMPLATE_FALLBACK=[
+  {key:"project",name:"專案會議"},{key:"closing",name:"結案會議"},
+  {key:"regular",name:"定期會議"},{key:"casual",name:"隨意聊"},
+  {key:"tech-discussion",name:"技術討論"},{key:"life-sharing",name:"生活分享"},
+  {key:"tech-sharing",name:"技術分享"},
+];
+const templateName={};   // key -> 中文名 (for the summary card heading)
+function fillTemplates(list, def){
+  sumTmpl.innerHTML="";
+  list.forEach(t=>{ templateName[t.key]=t.name;
+    const o=document.createElement("option"); o.value=t.key; o.textContent=t.name;
+    if(t.description) o.title=t.description; sumTmpl.appendChild(o); });
+  const has=(k)=>k && list.some(t=>t.key===k);
+  // remember the user's last pick (like the name field); fall back to the
+  // backend default if it's missing or no longer a valid template key.
+  const saved=localStorage.getItem("vm_template");
+  sumTmpl.value = has(saved) ? saved : (has(def) ? def : (list[0]&&list[0].key)||"");
+}
+async function loadTemplates(){
+  try{
+    const r=await fetch("/summary/templates"); const d=await r.json();
+    if(d&&d.templates&&d.templates.length){ fillTemplates(d.templates, d.default); return; }
+  }catch(_){ /* backend unreachable — fall back below */ }
+  fillTemplates(TEMPLATE_FALLBACK, "project");
 }
 
 // ---------------- Lobby ----------------
@@ -187,18 +216,35 @@ function teardown(){ started=false; paused=false; wantOpen=false; clearInterval(
   connDot.classList.remove("rec","on"); recBtn.classList.remove("recording"); recLabel.textContent="開始"; clearLive(); timerEl.textContent="00:00"; sumBtn.disabled=true; }
 
 // ---------------- summary + TTS ----------------
+// Generic fallback prompt — only used if the backend template endpoint is
+// unreachable, so summary never fully breaks. Normal path uses the chosen
+// template assembled by the backend (single source of truth).
+function fallbackBody(lines){
+  return {model:"qwen3-35b",temperature:0.3,max_tokens:800,
+    messages:[{role:"system",content:"你是會議記錄助理。根據以下含講者標籤的逐字稿,整理成繁體中文會議重點摘要(條列),必要時標明哪位講者,精簡扼要,只輸出摘要。"},{role:"user",content:lines}]};
+}
+async function buildSummaryBody(tmpl, lines){
+  try{
+    const r=await fetch("/summary/messages",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({template:tmpl,transcript:lines})});
+    if(r.ok){ const b=await r.json(); if(b&&b.messages) return b; }
+  }catch(_){ /* fall through to generic prompt */ }
+  logEvent("模板服務無回應,改用通用摘要模板");
+  return fallbackBody(lines);
+}
 async function generateSummary(){
   wsSend({type:"finalize"}); status("整理會議摘要中…","busy"); sumBtn.disabled=true;
-  logEvent("生成摘要:送出 finalize,定稿逐字稿…");
+  const tmpl=sumTmpl.value||"project", tmplLabel=templateName[tmpl]||tmpl;
+  logEvent("生成摘要(模板:"+tmplLabel+"):送出 finalize,定稿逐字稿…");
   await new Promise(r=>setTimeout(r,1500));
   const lines=(lastSegments||[]).map(s=>s.label+"："+s.text).join("\n");
   if(!lines){ status("目前沒有可摘要的逐字稿。","err"); logEvent("無逐字稿可摘要"); sumBtn.disabled=false; return; }
   summaryCard.hidden=false; summaryEl.textContent="(產生中…)";
+  if(sumMeta) sumMeta.textContent="qwen3-35b · "+tmplLabel;
   try{
-    logEvent("送出 LLM 摘要(qwen3-35b)…"); let t0=Date.now();
-    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
-      model:"qwen3-35b",temperature:0.3,max_tokens:800,
-      messages:[{role:"system",content:"你是會議記錄助理。根據以下含講者標籤的逐字稿,整理成繁體中文會議重點摘要(條列),必要時標明哪位講者,精簡扼要,只輸出摘要。"},{role:"user",content:lines}]})});
+    const body=await buildSummaryBody(tmpl, lines);
+    logEvent("送出 LLM 摘要(qwen3-35b,模板:"+tmplLabel+")…"); let t0=Date.now();
+    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     if(!r.ok) throw new Error("LLM "+r.status);
     const d=await r.json(); summaryEl.textContent=(d.choices?.[0]?.message?.content||"").trim();
     logEvent("摘要完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒");
@@ -218,8 +264,10 @@ createBtn.addEventListener("click",createMeeting);
 refreshBtn.addEventListener("click",loadMeetings);
 recBtn.addEventListener("click",recClick);
 sumBtn.addEventListener("click",generateSummary);
+sumTmpl.addEventListener("change",()=>{ localStorage.setItem("vm_template",sumTmpl.value); logEvent("摘要模板 → "+(templateName[sumTmpl.value]||sumTmpl.value)); });
 leaveBtn.addEventListener("click",leave);
 spkNum.addEventListener("change",()=>{ const n=spkNum.value?+spkNum.value:null; wsSend({type:"set_speakers",track:trackId,n}); logEvent("設定人數 = "+(n||"自動")); });
 nameInp.value=localStorage.getItem("vm_name")||"";
+loadTemplates();
 loadMeetings();
 setInterval(()=>{ if(lobby.hidden===false) loadMeetings(); }, 5000);  // refresh lobby list while waiting
