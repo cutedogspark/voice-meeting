@@ -21,7 +21,8 @@ let name="", mode="room", compute="cuda", meetingId="", trackId="", title="";
 let ws=null, wantOpen=false, audioCtx, source, processor, stream;
 let started=false, paused=false, srcSr=48000, sendBuf=[], sendLen=0;
 let lastSegments=[], elapsed=0, tickTimer=null, liveLines={}, firstCaption=false, lastSegCount=0;
-let summarizing=false;   // guard so generate / re-summarise don't overlap
+let summarizing=false;       // guard so generate / re-summarise don't overlap
+let pendingResummarize=false; // a template switch arrived mid-run → re-run after
 const partEls=new Map();   // participant chip elements by key (incremental render)
 
 function hashKey(k){ let h=0; for(let i=0;i<k.length;i++) h=(h*31+k.charCodeAt(i))|0; return COLORS[Math.abs(h)%COLORS.length]; }
@@ -264,7 +265,12 @@ async function runSummary(tmpl, lines){
     logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒,開始播放");
     status("摘要完成。");
   }catch(e){ status("摘要/朗讀失敗:"+e.message,"err"); logEvent("摘要/朗讀失敗:"+e.message); }
-  finally{ summarizing=false; sumBtn.disabled=false; updateResumState(); }
+  finally{
+    summarizing=false; sumBtn.disabled=false; updateResumState();
+    // a template switch during the run was queued — honour it now.
+    if(pendingResummarize){ pendingResummarize=false;
+      if(!summaryCard.hidden && lastSegments && lastSegments.length) resummarize(); }
+  }
 }
 
 // 「生成摘要」: finalize the transcript first, then summarise with the chosen template.
@@ -300,8 +306,12 @@ resumBtn.addEventListener("click",resummarize);
 sumTmpl.addEventListener("change",()=>{
   localStorage.setItem("vm_template",sumTmpl.value);
   logEvent("摘要模板 → "+(templateName[sumTmpl.value]||sumTmpl.value));
-  // already produced a summary + still have the transcript → re-summarise now.
-  if(!summaryCard.hidden && lastSegments && lastSegments.length && !summarizing) resummarize();
+  // already produced a summary + still have the transcript → re-summarise with
+  // the new template. If a run is in flight (e.g. TTS still synthesising),
+  // queue it so the switch still takes effect once the current run finishes.
+  if(summaryCard.hidden || !(lastSegments && lastSegments.length)) return;
+  if(summarizing){ pendingResummarize=true; status("將在目前摘要完成後,改用新模板重新摘要…","busy"); return; }
+  resummarize();
 });
 leaveBtn.addEventListener("click",leave);
 spkNum.addEventListener("change",()=>{ const n=spkNum.value?+spkNum.value:null; wsSend({type:"set_speakers",track:trackId,n}); logEvent("設定人數 = "+(n||"自動")); });
