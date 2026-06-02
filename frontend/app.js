@@ -23,6 +23,7 @@ let started=false, paused=false, srcSr=48000, sendBuf=[], sendLen=0;
 let lastSegments=[], elapsed=0, tickTimer=null, liveLines={}, firstCaption=false, lastSegCount=0;
 let summarizing=false;       // guard so generate / re-summarise don't overlap
 let pendingResummarize=false; // a template switch arrived mid-run → re-run after
+let summaryRunSeq=0;          // bumped per run so stale background TTS can bail
 const partEls=new Map();   // participant chip elements by key (incremental render)
 
 function hashKey(k){ let h=0; for(let i=0;i<k.length;i++) h=(h*31+k.charCodeAt(i))|0; return COLORS[Math.abs(h)%COLORS.length]; }
@@ -243,33 +244,51 @@ function transcriptLines(){ return (lastSegments||[]).map(s=>s.label+"："+s.tex
 // enable 「重新摘要」 whenever there's a transcript to summarise.
 function updateResumState(){ if(resumBtn) resumBtn.disabled = summarizing || !(lastSegments && lastSegments.length); }
 
-// Core: take a template + transcript lines, get the summary, update the card + TTS.
+// TTS runs in the BACKGROUND — it must never block re-summarising (the
+// CosyVoice endpoint can be slow or down). `seq` lets a newer summary cancel a
+// stale playback; a client-side timeout stops a hung request hanging forever.
+async function speakSummary(text, seq){
+  if(!text || text.startsWith("(")) return;
+  logEvent("送出語音合成(cosyvoice3)…"); const t0=Date.now();
+  try{
+    const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 45000);
+    const tr=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({model:"cosyvoice3",voice:"default",input:text,response_format:"wav"}),signal:ctl.signal});
+    clearTimeout(to);
+    if(!tr.ok) throw new Error("TTS "+tr.status);
+    const blob=await tr.blob();
+    if(seq!==summaryRunSeq) return;   // a newer summary superseded this audio
+    player.src=URL.createObjectURL(blob); player.play().catch(()=>{});
+    logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒,開始播放");
+  }catch(e){ logEvent("語音合成略過(TTS 無回應):"+(e.name==="AbortError"?"逾時":e.message)); }
+}
+
+// Core: take a template + transcript lines, get the summary, update the card.
+// The summarizing guard covers ONLY the LLM step so a template switch can
+// re-summarise as soon as the text is ready — TTS is fired off separately.
 async function runSummary(tmpl, lines){
   const tmplLabel=templateName[tmpl]||tmpl;
+  const myseq=++summaryRunSeq;
   summarizing=true; sumBtn.disabled=true; if(resumBtn) resumBtn.disabled=true;
   summaryCard.hidden=false; summaryEl.textContent="(產生中…)";
   if(sumMeta) sumMeta.textContent="qwen3-35b · "+tmplLabel;
   status("整理會議摘要中…","busy");
+  let ok=false;
   try{
     const body=await buildSummaryBody(tmpl, lines);
-    logEvent("送出 LLM 摘要(qwen3-35b,模板:"+tmplLabel+")…"); let t0=Date.now();
+    logEvent("送出 LLM 摘要(qwen3-35b,模板:"+tmplLabel+")…"); const t0=Date.now();
     const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     if(!r.ok) throw new Error("LLM "+r.status);
     const d=await r.json(); summaryEl.textContent=(d.choices?.[0]?.message?.content||"").trim();
-    logEvent("摘要完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒");
-    status("合成語音中(首次較久)…","busy");
-    logEvent("送出語音合成(cosyvoice3)…"); t0=Date.now();
-    const tr=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"cosyvoice3",voice:"default",input:summaryEl.textContent,response_format:"wav"})});
-    if(!tr.ok) throw new Error("TTS "+tr.status);
-    player.src=URL.createObjectURL(await tr.blob()); player.play().catch(()=>{});
-    logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒,開始播放");
-    status("摘要完成。");
-  }catch(e){ status("摘要/朗讀失敗:"+e.message,"err"); logEvent("摘要/朗讀失敗:"+e.message); }
+    logEvent("摘要完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒"); status("摘要完成。"); ok=true;
+  }catch(e){ status("摘要失敗:"+e.message,"err"); logEvent("摘要失敗:"+e.message); }
   finally{
     summarizing=false; sumBtn.disabled=false; updateResumState();
-    // a template switch during the run was queued — honour it now.
+    // a template switch arrived mid-run → re-summarise now (skip TTS for this one).
     if(pendingResummarize){ pendingResummarize=false;
-      if(!summaryCard.hidden && lastSegments && lastSegments.length) resummarize(); }
+      if(!summaryCard.hidden && lastSegments && lastSegments.length){ resummarize(); return; } }
+    // otherwise speak this summary in the background (won't block anything).
+    if(ok) speakSummary(summaryEl.textContent, myseq);
   }
 }
 
