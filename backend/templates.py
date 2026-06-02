@@ -161,6 +161,25 @@ TEMPLATES: dict[str, dict] = {
 
 DEFAULT_TEMPLATE = "project"
 
+# The deployed qwen3-35b has a HARD context limit: prompt_tokens + max_tokens
+# must be <= MODEL_CTX (verified live — LiteLLM raises ContextWindowExceededError
+# otherwise, e.g. max_tokens>=8000 fails even on a tiny prompt). So the per-
+# template max_tokens above is a *desired ceiling*; the value actually sent is
+# clamped to fit the remaining context for THIS transcript. We over-estimate
+# prompt tokens (~1 token/char is conservative for Chinese) so we never exceed.
+MODEL_CTX = int(os.environ.get("SUMMARY_MODEL_CTX", "8192"))
+_CTX_SAFETY = 256          # leave a little headroom under the hard limit
+_MIN_OUT = 512             # never clamp below this many output tokens
+
+
+def _est_tokens(text: str) -> int:
+    return len(text or "") + 16          # conservative (Chinese is < 1 token/char)
+
+
+def _fit_max_tokens(desired: int, system: str, transcript: str) -> int:
+    budget = MODEL_CTX - _est_tokens(system) - _est_tokens(transcript) - _CTX_SAFETY
+    return max(_MIN_OUT, min(desired, budget))
+
 
 def list_templates() -> list[dict]:
     """Lightweight list for the dropdown (no prompt body)."""
@@ -183,10 +202,11 @@ def build_messages(template: str, transcript: str) -> dict:
     global config and so cannot affect other services sharing the endpoint.
     """
     tpl = TEMPLATES.get(template) or TEMPLATES[DEFAULT_TEMPLATE]
+    max_tokens = _fit_max_tokens(tpl["max_tokens"], tpl["system"], transcript)
     return {
         "model": DEFAULT_MODEL,
         "temperature": tpl["temperature"],
-        "max_tokens": tpl["max_tokens"],
+        "max_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": tpl["system"]},

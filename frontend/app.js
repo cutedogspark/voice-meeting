@@ -221,7 +221,9 @@ function teardown(){ started=false; paused=false; wantOpen=false; clearInterval(
 // unreachable, so summary never fully breaks. Normal path uses the chosen
 // template assembled by the backend (single source of truth).
 function fallbackBody(lines){
-  return {model:"qwen3-35b",temperature:0.3,max_tokens:5000,
+  // modest budget: this degraded path doesn't clamp to the model's 8192 ctx,
+  // so keep it low enough to stay under prompt+max_tokens for normal meetings.
+  return {model:"qwen3-35b",temperature:0.3,max_tokens:2000,
     chat_template_kwargs:{enable_thinking:false},   // keep qwen3 thinking off here too
     messages:[{role:"system",content:"你是會議記錄助理。根據以下含講者標籤的逐字稿,整理成繁體中文會議重點摘要(條列),必要時標明哪位講者,精簡扼要,只輸出摘要。"},{role:"user",content:lines}]};
 }
