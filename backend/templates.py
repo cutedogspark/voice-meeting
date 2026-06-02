@@ -41,7 +41,10 @@ TEMPLATES: dict[str, dict] = {
         "name": "專案會議",
         "description": "聚焦決議、待辦(負責人/期限)、風險與下一步",
         "temperature": 0.3,
-        "max_tokens": 900,
+        # NOTE: max_tokens is generous because the deployed qwen3-35b emits a
+        # long reasoning preamble before the answer; too low a budget truncates
+        # the actual summary. See deploy-e2e.md (pre-existing model behaviour).
+        "max_tokens": 1800,
         "system": _compose(
             "這是一場「專案會議」。請整理成可直接追蹤執行的會議記錄,"
             "重點抓:做了哪些決議、誰要做什麼(含期限)、卡關與風險、待確認事項。\n"
@@ -59,7 +62,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "結案會議",
         "description": "回顧目標達成、交付成果、經驗教訓與後續交接",
         "temperature": 0.3,
-        "max_tokens": 1000,
+        "max_tokens": 2000,
         "system": _compose(
             "這是一場「結案/驗收會議」。請以「回顧總結」的角度整理,"
             "重點抓:當初目標 vs 實際結果、交付了什麼、做得好與待改進之處、學到的經驗、結案後的後續與交接。\n"
@@ -77,7 +80,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "定期會議",
         "description": "週會/例會:進度、本期計畫、卡關與公告",
         "temperature": 0.3,
-        "max_tokens": 700,
+        "max_tokens": 1500,
         "system": _compose(
             "這是一場「定期例會(週會/站會)」。請以「進度同步」的角度整理,簡潔為要,"
             "重點抓:上期進度、本期計畫、卡關事項、需協調的事與公告。\n"
@@ -93,7 +96,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "隨意聊",
         "description": "閒聊:聊了哪些話題、有趣的點、零星約定",
         "temperature": 0.6,
-        "max_tokens": 700,
+        "max_tokens": 1500,
         "system": _compose(
             "這是一段「輕鬆閒聊」,沒有正式議程。請用輕鬆但有條理的方式整理,"
             "重點抓:聊了哪些話題、有趣或值得記住的點、過程中順口提到的約定或待辦。\n"
@@ -108,7 +111,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "技術討論",
         "description": "問題、方案比較(優缺點)、技術決策與待解問題",
         "temperature": 0.2,
-        "max_tokens": 1000,
+        "max_tokens": 2000,
         "system": _compose(
             "這是一場「技術討論」。請以工程師視角整理,精確保留技術細節與取捨理由,"
             "重點抓:要解決的問題、討論過的方案與各自優缺點、最後決策與理由、未解的技術問題、技術待辦。\n"
@@ -125,7 +128,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "生活分享",
         "description": "誰分享了什麼、心情亮點、推薦清單與約定",
         "temperature": 0.6,
-        "max_tokens": 800,
+        "max_tokens": 1600,
         "system": _compose(
             "這是一段「生活分享」,大家輪流聊近況、見聞或心情。請用溫暖的方式整理,"
             "重點抓:誰分享了什麼、心情與亮點、提到的推薦(地點/餐廳/影劇/物品等)、彼此的約定或祝福。\n"
@@ -141,7 +144,7 @@ TEMPLATES: dict[str, dict] = {
         "name": "技術分享",
         "description": "主題教學:核心概念、重點整理、工具資源與 Q&A",
         "temperature": 0.3,
-        "max_tokens": 1000,
+        "max_tokens": 2000,
         "system": _compose(
             "這是一場「技術分享/知識分享」,通常由一位講者主講某個主題。請以「教學筆記」的方式整理,"
             "讓沒參加的人也能讀懂,重點抓:主題與講者、核心概念與重點、提到的工具/資源、Q&A 重點、可帶走的行動或學習項目。\n"
