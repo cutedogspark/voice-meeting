@@ -100,7 +100,7 @@ async def diarization_worker():
                 try:
                     audio = t.get_audio()
                     segs = await loop.run_in_executor(
-                        None, diarize.diarize, audio, SR, t.preset_spk_num, t.device)
+                        None, diarize.diarize, audio, SR, t.effective_spk_num(), t.device)
                     if segs:
                         t.update_transcript(segs)
                         _last_dur[(mid, tid)] = dur
@@ -249,7 +249,7 @@ async def ws_meeting(ws: WebSocket):
                 elif kind == "set_speakers" and tk:
                     tk.set_speakers(data.get("n"))
                     if tk.duration() >= MIN_AUDIO_S:
-                        segs = await loop.run_in_executor(None, diarize.diarize, tk.get_audio(), SR, tk.preset_spk_num, tk.device)
+                        segs = await loop.run_in_executor(None, diarize.diarize, tk.get_audio(), SR, tk.effective_spk_num(), tk.device)
                         if segs:
                             tk.update_transcript(segs)
                             await broadcast(mid)
@@ -260,7 +260,7 @@ async def ws_meeting(ws: WebSocket):
                 elif kind == "finalize":
                     for tid, tr in m.tracks.items():
                         if tr.duration() >= MIN_AUDIO_S:
-                            segs = await loop.run_in_executor(None, diarize.diarize, tr.get_audio(), SR, tr.preset_spk_num, tr.device)
+                            segs = await loop.run_in_executor(None, diarize.diarize, tr.get_audio(), SR, tr.effective_spk_num(), tr.device)
                             if segs:
                                 tr.update_transcript(segs)
                     await broadcast(mid)

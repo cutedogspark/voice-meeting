@@ -115,6 +115,20 @@ class Session:
             self.preset_spk_num = int(n) if n else None
             self._save_meta()
 
+    def effective_spk_num(self) -> int | None:
+        """Speaker count to feed FunASR. Explicit `preset_spk_num` (device=1, or a
+        user-chosen 人數) wins. Otherwise, once the user has NAMED >=2 speakers in a
+        room track, pin the count to the number of named speakers: this stops
+        FunASR auto-estimation from drifting the cluster count run-to-run, which is
+        what makes named speakers revert to 'Speaker N' (see _stitch)."""
+        if self.preset_spk_num and self.preset_spk_num > 0:
+            return self.preset_spk_num
+        if self.mode == "room":
+            named = len([v for v in self.names.values() if v])
+            if named >= 2:
+                return named
+        return None
+
     def set_device(self, d):
         with self.lock:
             self.device = "cpu" if str(d).lower() == "cpu" else "cuda"
@@ -142,38 +156,63 @@ class Session:
 
     # ---- speaker-id stitching ----
     def _stitch(self, raw: list[dict]) -> list[dict]:
-        """Map this run's run-local `spk` clusters to persistent ids by max
-        time-overlap with the previously-accepted segments."""
-        # group new run by local cluster
+        """Map this run's run-local `spk` clusters to persistent ids, keeping
+        NAMED speakers sticky so they never revert to 'Speaker N'.
+
+        Strategy:
+          1. Match clusters to previously-accepted pids by max time-overlap,
+             but PRIORITISE named pids (a named speaker keeps its cluster on ties
+             and re-clustering wobble).
+          2. After a restart (segments empty but names remembered), re-anchor
+             clusters to the named pids by first-appearance order, so names are
+             not lost when the in-memory transcript is rebuilt from scratch.
+          3. A leftover cluster reuses a still-unused named pid before minting a
+             brand-new id — combined with effective_spk_num() pinning the count,
+             this keeps the same N people on the same N named ids run-to-run.
+        """
         clusters: dict[int, list[tuple]] = {}
         for s in raw:
             clusters.setdefault(s["spk"], []).append((s["start"], s["end"]))
+        clu_order = sorted(clusters, key=lambda c: min(st for st, _ in clusters[c]))
 
-        # previous persistent speaker -> intervals
         prev: dict[int, list[tuple]] = {}
         for s in self.segments:
             prev.setdefault(s["speaker"], []).append((s["start"], s["end"]))
 
-        # candidate (local, persistent, overlap) sorted desc, greedy 1:1
-        pairs = []
-        for c, civ in clusters.items():
-            for p, piv in prev.items():
-                ov = _overlap(civ, piv)
-                if ov > 0:
-                    pairs.append((ov, c, p))
-        pairs.sort(reverse=True)
         local2pid: dict[int, int] = {}
         used_pid: set[int] = set()
-        for _ov, c, p in pairs:
-            if c in local2pid or p in used_pid:
+
+        if prev:
+            # (named?, overlap) desc, greedy 1:1 — named pids win on ties/wobble.
+            pairs = []
+            for c, civ in clusters.items():
+                for p, piv in prev.items():
+                    ov = _overlap(civ, piv)
+                    if ov > 0:
+                        pairs.append((1 if p in self.names else 0, ov, c, p))
+            pairs.sort(reverse=True)
+            for _named, _ov, c, p in pairs:
+                if c in local2pid or p in used_pid:
+                    continue
+                local2pid[c] = p
+                used_pid.add(p)
+        elif self.names:
+            # post-restart: no prior segments, but we remember names -> re-anchor.
+            for c, p in zip(clu_order, sorted(self.names)):
+                local2pid[c] = p
+                used_pid.add(p)
+
+        # leftover clusters: reuse an unused NAMED pid first, else a new id.
+        spare_named = [p for p in sorted(self.names) if p not in used_pid]
+        for c in clu_order:
+            if c in local2pid:
                 continue
-            local2pid[c] = p
-            used_pid.add(p)
-        # unmapped local clusters -> new persistent ids (stable order)
-        for c in sorted(clusters):
-            if c not in local2pid:
+            if spare_named:
+                local2pid[c] = spare_named.pop(0)
+            else:
                 local2pid[c] = self._next_pid
                 self._next_pid += 1
+            used_pid.add(local2pid[c])
         return [{**s, "speaker": local2pid[s["spk"]]} for s in raw]
 
     def update_transcript(self, raw: list[dict]):
