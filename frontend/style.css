@@ -67,7 +67,7 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 .logline .lm{color:var(--fg);word-break:break-word}
 .log:empty::before{content:"加入會議後,各階段動作會記錄在這裡。";color:var(--mut);font-family:system-ui}
 
-.sumacts{margin:12px 0 0}
+.sumacts{margin:12px 0 0;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 
 /* ===== TTS synthesis progress (indeterminate) + disabled player ===== */
 .ttsprog{margin:12px 0 0;display:flex;align-items:center;gap:10px}
@@ -77,3 +77,8 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 @keyframes ttsslide{0%{left:-35%}100%{left:100%}}
 .ttsprog .pt{font-size:13px;color:var(--accent);font-variant-numeric:tabular-nums;white-space:nowrap}
 #player.dim{opacity:.4;pointer-events:none;filter:grayscale(1)}
+
+/* ===== summary 朗讀 voice picker + CC-BY credit ===== */
+.voicesel{color:var(--mut);font-size:14px;display:flex;align-items:center;gap:6px}
+.voicesel select{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.voicecredit{color:#5b6473;font-size:11px;margin:8px 0 0}

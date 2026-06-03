@@ -14,7 +14,7 @@ const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(
       sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
       connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
       participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
-      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), speakBtn=$("speakBtn"),
+      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), speakBtn=$("speakBtn"), voiceSel=$("voiceSel"),
       ttsProg=$("ttsProg"), ttsProgText=$("ttsProgText"), player=$("player"), statusEl=$("status"),
       logEl=$("log");
 
@@ -298,7 +298,7 @@ async function speakCurrentSummary(){
   try{
     const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 300000);
     const tr=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model:"cosyvoice3",voice:"default",input:text,response_format:"wav"}),signal:ctl.signal});
+      body:JSON.stringify({model:"cosyvoice3",voice:(voiceSel&&voiceSel.value)||"female",input:text,response_format:"wav"}),signal:ctl.signal});
     clearTimeout(to);
     if(!tr.ok) throw new Error("TTS "+tr.status);
     const blob=await tr.blob();
@@ -374,6 +374,11 @@ recBtn.addEventListener("click",recClick);
 sumBtn.addEventListener("click",generateSummary);
 resumBtn.addEventListener("click",resummarize);
 if(speakBtn) speakBtn.addEventListener("click",speakCurrentSummary);
+if(voiceSel){
+  const sv=localStorage.getItem("vm_voice");           // remember last picked timbre
+  if(sv && [...voiceSel.options].some(o=>o.value===sv)) voiceSel.value=sv;
+  voiceSel.addEventListener("change",()=>{ localStorage.setItem("vm_voice",voiceSel.value); logEvent("朗讀音色 → "+voiceSel.value); });
+}
 sumTmpl.addEventListener("change",()=>{
   localStorage.setItem("vm_template",sumTmpl.value);
   logEvent("摘要模板 → "+(templateName[sumTmpl.value]||sumTmpl.value));

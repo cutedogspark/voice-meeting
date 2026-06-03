@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>即時會議轉錄 · 多人多麥克風</title>
-  <link rel="stylesheet" href="style.css?v=20" />
+  <link rel="stylesheet" href="style.css?v=21" />
 </head>
 <body>
   <main class="wrap">
@@ -69,9 +69,21 @@
       <section class="card" id="summaryCard" hidden>
         <h2>會議摘要 <small id="sumMeta">qwen3-35b</small></h2>
         <div class="box" id="summary"></div>
-        <div class="sumacts"><button id="speakBtn" class="ghost" type="button" disabled title="用 CosyVoice(GPU)朗讀這份摘要,約數秒~數十秒">🔊 朗讀摘要</button></div>
+        <div class="sumacts">
+          <button id="speakBtn" class="ghost" type="button" disabled title="用 CosyVoice(GPU)朗讀這份摘要,約數秒~數十秒">🔊 朗讀摘要</button>
+          <label class="voicesel" id="voiceWrap">音色
+            <select id="voiceSel">
+              <option value="female">女聲(預設)</option>
+              <option value="male">男聲</option>
+              <option value="magnetic">磁性</option>
+              <option value="cute">可愛</option>
+              <option value="child">孩童</option>
+            </select>
+          </label>
+        </div>
         <div class="ttsprog" id="ttsProg" hidden><div class="bar"><span></span></div><span class="pt" id="ttsProgText"></span></div>
         <audio id="player" class="dim" controls></audio>
+        <p class="voicecredit">語音樣本:Google FLEURS (cmn_hans_cn), CC-BY-4.0</p>
       </section>
 
       <section class="card">
@@ -84,6 +96,6 @@
     <footer>多人多麥克風 / 單麥聲紋 · 資料不出境<br/>
       <span class="ver">voice-meeting v1.0 · 作者 Gary</span></footer>
   </main>
-  <script src="app.js?v=20"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>
