@@ -68,3 +68,11 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 .log:empty::before{content:"加入會議後,各階段動作會記錄在這裡。";color:var(--mut);font-family:system-ui}
 
 .sumacts{margin:12px 0 0}
+
+/* ===== TTS synthesis progress (indeterminate) + disabled player ===== */
+.ttsprog{margin:12px 0 0;display:flex;align-items:center;gap:10px}
+.ttsprog .bar{flex:1;height:6px;border-radius:999px;background:var(--card2);border:1px solid var(--line);overflow:hidden;position:relative}
+.ttsprog .bar span{position:absolute;top:0;height:100%;width:35%;border-radius:999px;background:var(--accent);animation:ttsslide 1.15s ease-in-out infinite}
+@keyframes ttsslide{0%{left:-35%}100%{left:100%}}
+.ttsprog .pt{font-size:13px;color:var(--accent);font-variant-numeric:tabular-nums;white-space:nowrap}
+#player.dim{opacity:.4;pointer-events:none;filter:grayscale(1)}

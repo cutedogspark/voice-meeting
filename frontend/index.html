@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>即時會議轉錄 · 多人多麥克風</title>
-  <link rel="stylesheet" href="style.css?v=18" />
+  <link rel="stylesheet" href="style.css?v=19" />
 </head>
 <body>
   <main class="wrap">
@@ -69,8 +69,9 @@
       <section class="card" id="summaryCard" hidden>
         <h2>會議摘要 <small id="sumMeta">qwen3-35b</small></h2>
         <div class="box" id="summary"></div>
-        <div class="sumacts"><button id="speakBtn" class="ghost" type="button" disabled title="用 CosyVoice 朗讀這份摘要(CPU 合成,較久)">🔊 朗讀摘要</button></div>
-        <audio id="player" controls></audio>
+        <div class="sumacts"><button id="speakBtn" class="ghost" type="button" disabled title="用 CosyVoice(GPU)朗讀這份摘要,約數秒~數十秒">🔊 朗讀摘要</button></div>
+        <div class="ttsprog" id="ttsProg" hidden><div class="bar"><span></span></div><span class="pt" id="ttsProgText"></span></div>
+        <audio id="player" class="dim" controls></audio>
       </section>
 
       <section class="card">
@@ -83,6 +84,6 @@
     <footer>多人多麥克風 / 單麥聲紋 · 資料不出境<br/>
       <span class="ver">voice-meeting v1.0 · 作者 Gary</span></footer>
   </main>
-  <script src="app.js?v=18"></script>
+  <script src="app.js?v=19"></script>
 </body>
 </html>

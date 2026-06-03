@@ -14,7 +14,8 @@ const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(
       sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
       connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
       participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
-      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), speakBtn=$("speakBtn"), player=$("player"), statusEl=$("status"),
+      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), speakBtn=$("speakBtn"),
+      ttsProg=$("ttsProg"), ttsProgText=$("ttsProgText"), player=$("player"), statusEl=$("status"),
       logEl=$("log");
 
 let name="", mode="room", compute="cuda", meetingId="", trackId="", title="";
@@ -266,8 +267,25 @@ function setSpeakReady(ready){
   speakBtn.textContent=SPEAK_LABEL;
   speakBtn.disabled = !ready || speaking;
 }
+// player bar is "armed" only once a real blob is loaded; dim+disable otherwise
+// so users don't press a controls bar that can't play yet.
+function setPlayerReady(on){ if(player) player.classList.toggle("dim", !on); }
+// indeterminate synth progress: a sliding bar + elapsed seconds and a rough ETA
+// (chars × ~0.15s/char on GPU — labelled as an estimate; TTS gives no real %).
+let _ttsTick=null;
+function ttsProgressStart(text){
+  if(!ttsProg) return;
+  const eta=Math.max(2, Math.round((text||"").length * 0.15));
+  const t0=Date.now();
+  const upd=()=>{ const s=(Date.now()-t0)/1000;
+    ttsProgText.textContent="合成語音中(GPU)… "+s.toFixed(0)+"s / 約 "+eta+"s(估計)"; };
+  upd(); clearInterval(_ttsTick); _ttsTick=setInterval(upd,500);
+  ttsProg.hidden=false;
+}
+function ttsProgressStop(){ clearInterval(_ttsTick); _ttsTick=null; if(ttsProg) ttsProg.hidden=true; }
 function resetAudio(){            // drop any previous/stale audio on a new summary
   try{ player.pause(); player.removeAttribute("src"); player.load(); }catch(_){}
+  ttsProgressStop(); setPlayerReady(false);   // back to: no progress + dimmed bar
 }
 async function speakCurrentSummary(){
   const text=(summaryEl.textContent||"").trim();
@@ -275,6 +293,7 @@ async function speakCurrentSummary(){
   const seq=summaryRunSeq;                       // bound to the summary on screen now
   speaking=true; speakBtn.disabled=true; speakBtn.textContent="🔊 合成中…";
   status("合成語音中(GPU)…","busy"); logEvent("朗讀摘要:送出語音合成(cosyvoice3)…");
+  setPlayerReady(false); ttsProgressStart(text);   // dim play-bar + show indeterminate progress
   const t0=Date.now();
   try{
     const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 300000);
@@ -285,12 +304,13 @@ async function speakCurrentSummary(){
     const blob=await tr.blob();
     if(seq!==summaryRunSeq){ logEvent("摘要已更新,捨棄這次語音"); return; }   // superseded
     player.src=URL.createObjectURL(blob);
+    setPlayerReady(true);                            // blob loaded -> play-bar usable
     logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒");
     try{ await player.play(); status("正在朗讀摘要。"); }
     catch(_){ status("語音已就緒,請按播放列收聽。"); logEvent("自動播放被擋,改由播放列手動播放"); }
   }catch(e){ const msg=(e.name==="AbortError"?"逾時(合成過久)":e.message);
     status("朗讀失敗:"+msg,"err"); logEvent("朗讀失敗:"+msg); }
-  finally{ speaking=false; if(seq===summaryRunSeq) setSpeakReady(true); }
+  finally{ speaking=false; if(seq===summaryRunSeq){ ttsProgressStop(); setSpeakReady(true); } }
 }
 
 // Core: take a template + transcript lines, get the summary, update the card.
