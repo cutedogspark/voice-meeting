@@ -6,6 +6,7 @@ mode): a "room" track that voiceprint-diarization splits into Speaker 1/2/3.
 A meeting may mix both. merged() combines every track's segments onto one
 meeting-wide timeline (aligned by each track's first-audio wall clock).
 """
+import json
 import time
 from pathlib import Path
 
@@ -18,14 +19,32 @@ class Meeting:
         self.sr = sr
         self.root = root / meeting_id
         self.root.mkdir(parents=True, exist_ok=True)
+        self.meta_path = self.root / "meeting.json"   # meeting-level title/created
         self.title = title or meeting_id
         self.created = time.time()
+        # restore persisted meeting meta (title/created) so the lobby keeps the
+        # real name + order after a backend restart, not just the random id.
+        if self.meta_path.exists():
+            try:
+                mm = json.loads(self.meta_path.read_text())
+                self.title = title or mm.get("title", self.title)
+                self.created = mm.get("created", self.created)
+            except Exception:  # noqa: BLE001
+                pass
         self.tracks: dict[str, Track] = {}
-        # resume: load any existing tracks on disk
+        # resume: load any existing tracks on disk (dirs only; meeting.json is a file)
         if self.root.exists():
             for d in sorted(self.root.iterdir()):
                 if d.is_dir():
                     self.tracks[d.name] = Track(d.name, self.root, sr)
+        self.save_meta()
+
+    def save_meta(self):
+        try:
+            self.meta_path.write_text(json.dumps(
+                {"title": self.title, "created": self.created}, ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            pass
 
     def get_track(self, track_id: str, name: str = "", mode: str = "room") -> Track:
         t = self.tracks.get(track_id)

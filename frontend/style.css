@@ -82,3 +82,5 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 .voicesel{color:var(--mut);font-size:14px;display:flex;align-items:center;gap:6px}
 .voicesel select{background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
 .voicecredit{color:#5b6473;font-size:11px;margin:8px 0 0}
+
+.endedtag{font-size:11px;color:#fbbd23;border:1px solid rgba(251,189,35,.4);border-radius:999px;padding:1px 8px;margin-left:6px}

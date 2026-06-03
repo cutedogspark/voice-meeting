@@ -82,7 +82,8 @@ async function loadMeetings(){
     d.meetings.forEach(mt=>{
       const row=document.createElement("div"); row.className="mrow";
       const info=document.createElement("div");
-      info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>';
+      const tag=mt.ended?' <span class="endedtag">已結束 · 可檢視</span>':'';
+      info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>'+tag;
       const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";
       b.onclick=()=>join(mt.id, mt.title);
       const del=document.createElement("button"); del.className="ghost danger"; del.textContent="清理";

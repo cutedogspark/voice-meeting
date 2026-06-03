@@ -156,6 +156,9 @@ class Session:
                 self.name = m.get("name", self.name)
                 self.mode = m.get("mode", self.mode)
                 self.t0 = m.get("t0", None)
+                # persisted transcript -> viewable after a backend restart with
+                # no re-diarization needed (raw stitched segments).
+                self.segments = m.get("segments", [])
             except Exception:  # noqa: BLE001
                 log.warning("meta load failed for %s", self.id)
 
@@ -166,6 +169,7 @@ class Session:
             "updated": self.updated, "next_pid": self._next_pid,
             "preset_spk_num": self.preset_spk_num, "device": self.device,
             "name": self.name, "mode": self.mode, "t0": self.t0,
+            "segments": self.segments,
         }, ensure_ascii=False))
 
     def set_speakers(self, n):

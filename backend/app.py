@@ -56,7 +56,32 @@ def get_meeting(mid: str, title: str = "") -> Meeting:
         _meetings[mid] = m
     elif title and m.title == m.id:
         m.title = title
+        m.save_meta()
     return m
+
+
+def _resume_meetings():
+    """On startup, repopulate the lobby from MEETING_DATA so meetings survive a
+    backend restart. Resumed meetings can't be live (their WS clients are gone),
+    so their tracks are marked 'ended' — viewable (transcript persisted) but not
+    re-recorded. A meeting is only ever removed by the manual 清理 (DELETE)."""
+    if not ROOT.exists():
+        return
+    for d in sorted(ROOT.iterdir()):
+        if not d.is_dir() or d.name in _meetings:
+            continue
+        try:
+            m = Meeting(d.name, ROOT)
+            if not m.tracks:          # skip empty/garbage dirs
+                continue
+            for t in m.tracks.values():
+                if t.status == "active":
+                    t.status = "ended"
+                    t._save_meta()
+            _meetings[d.name] = m
+        except Exception as e:  # noqa: BLE001
+            log.warning("resume meeting %s failed: %s", d.name, e)
+    log.info("resumed %d meeting(s) from %s", len(_meetings), ROOT)
 
 
 def _stream(mid: str, track: str) -> dict:
@@ -125,6 +150,7 @@ async def _warmup():
 
 @app.on_event("startup")
 async def _startup():
+    _resume_meetings()          # reload existing meetings so they persist across restarts
     asyncio.create_task(_warmup())
     asyncio.create_task(diarization_worker())
     log.info("multi-track meeting backend up; data=%s cadence=%ss", ROOT, DIARIZE_EVERY)
@@ -162,8 +188,10 @@ def meetings():
     out = []
     for mid, m in _meetings.items():
         ppl = [p for p in m.participants()]
+        ended = not any(t.status == "active" for t in m.tracks.values())
         out.append({"id": mid, "title": m.title, "participants": len(ppl),
-                    "names": [p["name"] for p in ppl], "created": int(m.created)})
+                    "names": [p["name"] for p in ppl], "created": int(m.created),
+                    "ended": ended})
     out.sort(key=lambda x: -x["created"])
     return {"meetings": out}
 
