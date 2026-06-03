@@ -14,7 +14,7 @@ const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(
       sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
       connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
       participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
-      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), player=$("player"), statusEl=$("status"),
+      summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), speakBtn=$("speakBtn"), player=$("player"), statusEl=$("status"),
       logEl=$("log");
 
 let name="", mode="room", compute="cuda", meetingId="", trackId="", title="";
@@ -23,7 +23,8 @@ let started=false, paused=false, srcSr=48000, sendBuf=[], sendLen=0;
 let lastSegments=[], elapsed=0, tickTimer=null, liveLines={}, firstCaption=false, lastSegCount=0;
 let summarizing=false;       // guard so generate / re-summarise don't overlap
 let pendingResummarize=false; // a template switch arrived mid-run → re-run after
-let summaryRunSeq=0;          // bumped per run so stale background TTS can bail
+let summaryRunSeq=0;          // bumped per run so stale TTS playback can bail
+let speaking=false;           // on-demand TTS synthesis in flight
 const partEls=new Map();   // participant chip elements by key (incremental render)
 
 function hashKey(k){ let h=0; for(let i=0;i<k.length;i++) h=(h*31+k.charCodeAt(i))|0; return COLORS[Math.abs(h)%COLORS.length]; }
@@ -252,25 +253,43 @@ function transcriptLines(){ return (lastSegments||[]).map(s=>s.label+"："+s.tex
 // enable 「重新摘要」 whenever there's a transcript to summarise.
 function updateResumState(){ if(resumBtn) resumBtn.disabled = summarizing || !(lastSegments && lastSegments.length); }
 
-// TTS runs in the BACKGROUND — it must never block re-summarising (the
-// CosyVoice endpoint can be slow or down). `seq` lets a newer summary cancel a
-// stale playback; a client-side timeout stops a hung request hanging forever.
-async function speakSummary(text, seq){
-  if(!text || text.startsWith("(")) return;
-  logEvent("送出語音合成(cosyvoice3)…"); const t0=Date.now();
+// ON-DEMAND TTS. CosyVoice runs on CPU (slow, ~1.3s/char) and autoplay after a
+// long async wait was getting blocked, so we DON'T auto-speak. The user presses
+// 「🔊 朗讀摘要」; play() then happens off that real click (the page has user
+// activation → autoplay is permitted). A 300s timeout (≈ the nginx /api/tts cap)
+// suits the on-demand wait; `summaryRunSeq` discards audio if the summary changed
+// underneath us. Failure surfaces an error but never touches the summary text.
+const SPEAK_LABEL="🔊 朗讀摘要";
+function setSpeakReady(ready){
+  if(!speakBtn) return;
+  speakBtn.textContent=SPEAK_LABEL;
+  speakBtn.disabled = !ready || speaking;
+}
+function resetAudio(){            // drop any previous/stale audio on a new summary
+  try{ player.pause(); player.removeAttribute("src"); player.load(); }catch(_){}
+}
+async function speakCurrentSummary(){
+  const text=(summaryEl.textContent||"").trim();
+  if(speaking || !text || text.startsWith("(")) return;
+  const seq=summaryRunSeq;                       // bound to the summary on screen now
+  speaking=true; speakBtn.disabled=true; speakBtn.textContent="🔊 合成中…";
+  status("合成語音中(CPU 合成,首次較久)…","busy"); logEvent("朗讀摘要:送出語音合成(cosyvoice3)…");
+  const t0=Date.now();
   try{
-    // CosyVoice runs on CPU (slow, ~1s/char) — allow a long timeout since this
-    // is background and non-blocking; it just won't play if it runs over.
-    const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 240000);
+    const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 300000);
     const tr=await fetch("/api/tts",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({model:"cosyvoice3",voice:"default",input:text,response_format:"wav"}),signal:ctl.signal});
     clearTimeout(to);
     if(!tr.ok) throw new Error("TTS "+tr.status);
     const blob=await tr.blob();
-    if(seq!==summaryRunSeq) return;   // a newer summary superseded this audio
-    player.src=URL.createObjectURL(blob); player.play().catch(()=>{});
-    logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒,開始播放");
-  }catch(e){ logEvent("語音合成略過(TTS 無回應):"+(e.name==="AbortError"?"逾時":e.message)); }
+    if(seq!==summaryRunSeq){ logEvent("摘要已更新,捨棄這次語音"); return; }   // superseded
+    player.src=URL.createObjectURL(blob);
+    logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒");
+    try{ await player.play(); status("正在朗讀摘要。"); }
+    catch(_){ status("語音已就緒,請按播放列收聽。"); logEvent("自動播放被擋,改由播放列手動播放"); }
+  }catch(e){ const msg=(e.name==="AbortError"?"逾時(CPU 合成過久)":e.message);
+    status("朗讀失敗:"+msg,"err"); logEvent("朗讀失敗:"+msg); }
+  finally{ speaking=false; if(seq===summaryRunSeq) setSpeakReady(true); }
 }
 
 // Core: take a template + transcript lines, get the summary, update the card.
@@ -278,8 +297,9 @@ async function speakSummary(text, seq){
 // re-summarise as soon as the text is ready — TTS is fired off separately.
 async function runSummary(tmpl, lines){
   const tmplLabel=templateName[tmpl]||tmpl;
-  const myseq=++summaryRunSeq;
+  const myseq=++summaryRunSeq;     // invalidates any in-flight TTS for an older summary
   summarizing=true; sumBtn.disabled=true; if(resumBtn) resumBtn.disabled=true;
+  setSpeakReady(false); resetAudio();   // new summary -> reset 朗讀 state + drop old audio
   summaryCard.hidden=false; summaryEl.textContent="(產生中…)";
   if(sumMeta) sumMeta.textContent="qwen3-35b · "+tmplLabel;
   status("整理會議摘要中…","busy");
@@ -294,11 +314,11 @@ async function runSummary(tmpl, lines){
   }catch(e){ status("摘要失敗:"+e.message,"err"); logEvent("摘要失敗:"+e.message); }
   finally{
     summarizing=false; sumBtn.disabled=false; updateResumState();
-    // a template switch arrived mid-run → re-summarise now (skip TTS for this one).
+    // a template switch arrived mid-run → re-summarise now (it will re-reset speak).
     if(pendingResummarize){ pendingResummarize=false;
       if(!summaryCard.hidden && lastSegments && lastSegments.length){ resummarize(); return; } }
-    // otherwise speak this summary in the background (won't block anything).
-    if(ok) speakSummary(summaryEl.textContent, myseq);
+    // on-demand: enable 「朗讀摘要」 but DON'T auto-synthesise/auto-play.
+    if(ok) setSpeakReady(true);
   }
 }
 
@@ -332,6 +352,7 @@ refreshBtn.addEventListener("click",loadMeetings);
 recBtn.addEventListener("click",recClick);
 sumBtn.addEventListener("click",generateSummary);
 resumBtn.addEventListener("click",resummarize);
+if(speakBtn) speakBtn.addEventListener("click",speakCurrentSummary);
 sumTmpl.addEventListener("change",()=>{
   localStorage.setItem("vm_template",sumTmpl.value);
   logEvent("摘要模板 → "+(templateName[sumTmpl.value]||sumTmpl.value));

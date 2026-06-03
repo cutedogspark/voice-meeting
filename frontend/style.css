@@ -66,3 +66,5 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 .logline .lt{color:var(--accent);flex:none;font-variant-numeric:tabular-nums}
 .logline .lm{color:var(--fg);word-break:break-word}
 .log:empty::before{content:"加入會議後,各階段動作會記錄在這裡。";color:var(--mut);font-family:system-ui}
+
+.sumacts{margin:12px 0 0}
