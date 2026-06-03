@@ -71,6 +71,7 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 
 /* ===== TTS synthesis progress (indeterminate) + disabled player ===== */
 .ttsprog{margin:12px 0 0;display:flex;align-items:center;gap:10px}
+.ttsprog[hidden]{display:none}
 .ttsprog .bar{flex:1;height:6px;border-radius:999px;background:var(--card2);border:1px solid var(--line);overflow:hidden;position:relative}
 .ttsprog .bar span{position:absolute;top:0;height:100%;width:35%;border-radius:999px;background:var(--accent);animation:ttsslide 1.15s ease-in-out infinite}
 @keyframes ttsslide{0%{left:-35%}100%{left:100%}}
