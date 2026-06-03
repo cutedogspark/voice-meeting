@@ -113,7 +113,14 @@ function join(mid, t){
   partEls.clear(); participantsEl.innerHTML='<span class="muted">尚無</span>';
   firstCaption=false; lastSegCount=0; if(logEl) logEl.innerHTML="";
   logEvent("加入會議「"+t+"」· "+(mode==="device"?"我的麥克風("+name+")":"房間麥克風")+" · "+(compute==="cuda"?"GPU(GB10-DGX)":"CPU"));
-  startCapture();
+  // STANDBY: join connected (to receive the meeting transcript), but the mic is
+  // NOT opened and nothing is recorded until the user presses 開始 (recClick ->
+  // startCapture). Press 暫停 to stop recording, 離開會議 to end.
+  started=false; paused=false; elapsed=0; timerEl.textContent="00:00";
+  recBtn.classList.remove("recording"); recLabel.textContent="開始"; connDot.classList.remove("rec");
+  status("已加入會議,待命中 — 按「開始」才開始收音與辨識。");
+  logEvent("待命中(尚未收音);按「開始」啟動麥克風");
+  connect();
 }
 function leave(){ logEvent("離開會議"); teardown(); meetingEl.hidden=true; lobby.hidden=false; loadMeetings(); status("已離開會議"); }
 
@@ -207,7 +214,8 @@ async function startCapture(){
   started=true; paused=false; elapsed=0;
   recBtn.classList.add("recording"); recLabel.textContent="暫停"; connDot.classList.add("rec");
   logEvent("麥克風已啟用("+Math.round(srcSr/1000)+"kHz→16kHz),開始收音");
-  status("會議進行中,請開始說話…"); connect();
+  status("會議進行中,請開始說話…");
+  if(!ws || ws.readyState>1) connect();   // normally already connected on join (standby)
   clearInterval(tickTimer); tickTimer=setInterval(()=>{ if(capturing()){elapsed+=0.5; timerEl.textContent=fmt(elapsed);} },500);
 }
 function recClick(){ if(!started){ startCapture(); return; }
