@@ -20,6 +20,27 @@ log = logging.getLogger("meeting.diarize")
 _models: dict[str, object] = {}   # device -> AutoModel (loaded lazily per device)
 _lock = threading.Lock()
 
+# ---- C.6 fsmn-vad tuning hook (confirmed mechanism; OFF by default) ---------
+# funasr 1.3.9 AutoModel DOES accept vad_kwargs (overrides the fsmn-vad config,
+# e.g. {"max_end_silence_time": 1000}). HOWEVER: this pipeline runs spk_mode=
+# "punc_segment", so diarization segments are split by PUNCTUATION (ct-punc),
+# not by VAD silence. A/B tests on real data-mt room recordings (104s/89s)
+# showed max_end_silence_time 800 vs 1000 vs 1200 produced IDENTICAL segments /
+# switches / speakers — i.e. VAD tuning does NOT reduce over-segmentation here.
+# So we do NOT force any override (no benefit, avoid blind tuning). The hook is
+# kept for future audio that genuinely has long intra-utterance pauses: set
+# DIAR_VAD_MAX_END_SIL_MS=<ms> to override. Real de-fragmentation comes from the
+# C.4 display smoothing in session.py.  (See diar-c4-c6.md.)
+def _vad_kwargs() -> dict:
+    kw: dict = {}
+    ms = os.environ.get("DIAR_VAD_MAX_END_SIL_MS", "").strip()
+    if ms and int(ms) != 800:           # only override when explicitly asked
+        kw["max_end_silence_time"] = int(ms)
+    return kw
+
+
+VAD_KWARGS = _vad_kwargs()
+
 
 def resolve_device(pref: str | None = None) -> str:
     """Pick a valid device. GPU is ~7x faster here (103s audio: 8.3s CPU ->
@@ -44,10 +65,11 @@ def load_model(dev: str | None = None):
         with _lock:
             if dev not in _models:
                 from funasr import AutoModel
-                log.info("loading FunASR diarization pipeline (%s)…", dev)
+                log.info("loading FunASR diarization pipeline (%s, vad_kwargs=%s)…", dev, VAD_KWARGS)
                 _models[dev] = AutoModel(
                     model="paraformer-zh",
                     vad_model="fsmn-vad",
+                    vad_kwargs=VAD_KWARGS,          # C.6 conservative over-seg tuning
                     punc_model="ct-punc",
                     spk_model="cam++",
                     device=dev,

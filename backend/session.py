@@ -13,6 +13,7 @@ embeddings, and is robust to FunASR renumbering clusters between runs.
 """
 import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -26,6 +27,63 @@ except Exception:  # noqa: BLE001
     _s2twp = None
 
 log = logging.getLogger("meeting.session")
+
+# ---- C.4 display-layer diarization smoothing (tunable, conservative) --------
+# These NEVER mutate the raw segments; they only shape the per-track view sent
+# to clients. Defaults are deliberately conservative: we'd rather under-merge
+# than swallow a genuine fast speaker change. All overridable via env.
+SMOOTH_ON          = os.environ.get("DIAR_SMOOTH", "1") != "0"
+MIN_SEG_S          = float(os.environ.get("DIAR_MIN_SEG_S", "0.15"))   # drop blips shorter than this (noise/filler)
+MERGE_GAP_S        = float(os.environ.get("DIAR_MERGE_GAP_S", "0.6"))  # merge same-speaker segments if the gap <= this
+INTERJ_MAX_S       = float(os.environ.get("DIAR_INTERJ_MAX_S", "0.6")) # an "interjection" is a segment no longer than this
+INTERJ_FLANK_MIN_S = float(os.environ.get("DIAR_INTERJ_FLANK_S", "1.2")) # both neighbours must be at least this long
+INTERJ_GAP_S       = float(os.environ.get("DIAR_INTERJ_GAP_S", "0.8"))  # interjection within this gap of BOTH neighbours
+
+
+def _smooth_segments(segs: list[dict]) -> list[dict]:
+    """Display-only smoothing of one track's segments (operates on a COPY).
+
+    Order matters:
+      (b) interjection re-attach: a short segment flanked on BOTH sides by the
+          SAME *other* speaker (both neighbours long + time-near) is treated as
+          that speaker — fixes single-word turns like 「拿去」 stolen by a wrong
+          cluster. Requires identical flanking speaker, so genuine A-B-C swaps
+          are never merged.
+      (c) drop ultra-short blips (< MIN_SEG_S) — likely noise/語助詞 (no audio
+          energy at this layer, so length is the only signal; kept tiny).
+      (a) merge adjacent SAME-speaker segments within MERGE_GAP_S — de-fragments
+          choppy output.
+    """
+    if not segs:
+        return segs
+    s = [dict(x) for x in sorted(segs, key=lambda x: (x["start"], x["speaker"]))]
+
+    # (b) interjection re-attach
+    for i in range(1, len(s) - 1):
+        cur, pv, nx = s[i], s[i - 1], s[i + 1]
+        if (cur["end"] - cur["start"]) <= INTERJ_MAX_S \
+           and pv["speaker"] == nx["speaker"] and cur["speaker"] != pv["speaker"] \
+           and (pv["end"] - pv["start"]) >= INTERJ_FLANK_MIN_S \
+           and (nx["end"] - nx["start"]) >= INTERJ_FLANK_MIN_S \
+           and (cur["start"] - pv["end"]) <= INTERJ_GAP_S \
+           and (nx["start"] - cur["end"]) <= INTERJ_GAP_S:
+            cur["speaker"] = pv["speaker"]
+
+    # (c) drop ultra-short blips
+    s = [x for x in s if (x["end"] - x["start"]) >= MIN_SEG_S]
+    if not s:
+        return s
+
+    # (a) merge adjacent same-speaker within gap
+    out = [s[0]]
+    for x in s[1:]:
+        last = out[-1]
+        if x["speaker"] == last["speaker"] and (x["start"] - last["end"]) <= MERGE_GAP_S:
+            last["text"] = (last["text"] + x["text"]).strip()
+            last["end"] = x["end"]
+        else:
+            out.append(x)
+    return out
 
 
 def _to_traditional(text: str) -> str:
@@ -239,13 +297,20 @@ class Session:
             self._save_meta()
 
     # ---- client view ----
+    def display_segments(self) -> list[dict]:
+        """Smoothed (C.4) copy of segments for display/merge. Raw self.segments
+        is never mutated. Returns raw if smoothing is disabled."""
+        with self.lock:
+            return _smooth_segments(self.segments) if SMOOTH_ON else [dict(s) for s in self.segments]
+
     def to_client(self) -> dict:
         with self.lock:
+            segs = _smooth_segments(self.segments) if SMOOTH_ON else self.segments
             # internal persistent ids can be sparse (0,3,…) after stitching; show
             # compact, appearance-ordered numbers (Speaker 1,2,3) but keep the
             # persistent id as the stable key for colors + rename.
             first_seen = {}
-            for s in self.segments:
+            for s in segs:
                 first_seen.setdefault(s["speaker"], s["start"])
             order = sorted(first_seen, key=lambda p: first_seen[p])
             disp = {p: i + 1 for i, p in enumerate(order)}
@@ -261,5 +326,5 @@ class Session:
                 "segments": [{
                     "speaker": s["speaker"], "name": label(s["speaker"]),
                     "text": s["text"], "start": s["start"], "end": s["end"],
-                } for s in self.segments],
+                } for s in segs],
             }

@@ -50,14 +50,15 @@ class Meeting:
         segs = []
         for tid, t in self.tracks.items():
             off = (t.t0 - m0) if t.t0 else 0.0
+            tsegs = t.display_segments()        # C.4 smoothed view (raw kept intact)
             disp = None
             if t.mode == "room":
                 first = {}
-                for s in t.segments:
+                for s in tsegs:
                     first.setdefault(s["speaker"], s["start"])
                 order = sorted(first, key=lambda p: first[p])
                 disp = {p: i + 1 for i, p in enumerate(order)}
-            for s in t.segments:
+            for s in tsegs:
                 segs.append({
                     "start": round(off + s["start"], 3),
                     "label": t.label(s["speaker"], disp),
