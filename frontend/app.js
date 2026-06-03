@@ -253,8 +253,9 @@ function transcriptLines(){ return (lastSegments||[]).map(s=>s.label+"："+s.tex
 // enable 「重新摘要」 whenever there's a transcript to summarise.
 function updateResumState(){ if(resumBtn) resumBtn.disabled = summarizing || !(lastSegments && lastSegments.length); }
 
-// ON-DEMAND TTS. CosyVoice runs on CPU (slow, ~1.3s/char) and autoplay after a
-// long async wait was getting blocked, so we DON'T auto-speak. The user presses
+// ON-DEMAND TTS. CosyVoice runs on the GB10 GPU (fp16, ~0.12s/char); synthesis
+// still takes a few seconds and autoplay after an async wait was getting blocked,
+// so we DON'T auto-speak. The user presses
 // 「🔊 朗讀摘要」; play() then happens off that real click (the page has user
 // activation → autoplay is permitted). A 300s timeout (≈ the nginx /api/tts cap)
 // suits the on-demand wait; `summaryRunSeq` discards audio if the summary changed
@@ -273,7 +274,7 @@ async function speakCurrentSummary(){
   if(speaking || !text || text.startsWith("(")) return;
   const seq=summaryRunSeq;                       // bound to the summary on screen now
   speaking=true; speakBtn.disabled=true; speakBtn.textContent="🔊 合成中…";
-  status("合成語音中(CPU 合成,首次較久)…","busy"); logEvent("朗讀摘要:送出語音合成(cosyvoice3)…");
+  status("合成語音中(GPU)…","busy"); logEvent("朗讀摘要:送出語音合成(cosyvoice3)…");
   const t0=Date.now();
   try{
     const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(), 300000);
@@ -287,7 +288,7 @@ async function speakCurrentSummary(){
     logEvent("語音合成完成,耗時 "+((Date.now()-t0)/1000).toFixed(1)+" 秒");
     try{ await player.play(); status("正在朗讀摘要。"); }
     catch(_){ status("語音已就緒,請按播放列收聽。"); logEvent("自動播放被擋,改由播放列手動播放"); }
-  }catch(e){ const msg=(e.name==="AbortError"?"逾時(CPU 合成過久)":e.message);
+  }catch(e){ const msg=(e.name==="AbortError"?"逾時(合成過久)":e.message);
     status("朗讀失敗:"+msg,"err"); logEvent("朗讀失敗:"+msg); }
   finally{ speaking=false; if(seq===summaryRunSeq) setSpeakReady(true); }
 }
