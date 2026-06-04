@@ -84,6 +84,9 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 .voicecredit{color:#5b6473;font-size:11px;margin:8px 0 0}
 
 .endedtag{font-size:11px;color:#fbbd23;border:1px solid rgba(251,189,35,.4);border-radius:999px;padding:1px 8px;margin-left:6px}
+.livesec{margin:0 0 6px;padding:0 0 12px;border-bottom:1px solid var(--line)}
+.livesec h2{margin-top:0}
+.livesec #liveList{display:flex;flex-direction:column;gap:8px}
 .livetag{font-size:11px;color:#fff;background:var(--rec);border-radius:999px;padding:1px 9px;margin-left:6px;display:inline-flex;align-items:center;gap:5px;vertical-align:middle}
 .livetag .livedot2{width:7px;height:7px;border-radius:50%;background:#fff;animation:livepulse 1.2s infinite}
 @keyframes livepulse{0%,100%{opacity:1}50%{opacity:.25}}

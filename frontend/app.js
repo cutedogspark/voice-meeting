@@ -8,7 +8,8 @@ const COLORS = ["#5b8cff","#36d399","#fbbd23","#f87272","#a78bfa","#22d3ee","#fb
 const $ = (id) => document.getElementById(id);
 // lobby
 const lobby=$("lobby"), nameInp=$("name"), modeSel=$("mode"), devSel=$("device"),
-      newTitle=$("newTitle"), createBtn=$("createBtn"), refreshBtn=$("refreshBtn"), meetingList=$("meetingList");
+      newTitle=$("newTitle"), createBtn=$("createBtn"), refreshBtn=$("refreshBtn"), meetingList=$("meetingList"),
+      liveSection=$("liveSection"), liveList=$("liveList");
 // meeting
 const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(".label"),
       sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), delMtgBtn=$("delMtgBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
@@ -94,36 +95,50 @@ async function loadMeetings(){
   }catch(e){ meetingList.innerHTML='<span class="muted">清單載入失敗。</span>'; }
 }
 
+// Build one meeting row (shared by the live section AND the full paginated list).
+function makeMeetingRow(mt){
+  const row=document.createElement("div"); row.className="mrow";
+  const info=document.createElement("div");
+  // live (someone recording now) takes priority over the 已結束 tag
+  const tag = mt.live ? ' <span class="livetag"><span class="livedot2"></span>進行中</span>'
+                      : (mt.ended ? ' <span class="endedtag">已結束 · 可檢視</span>' : '');
+  const tstr=fmtMeetTime(mt.started_at||mt.created);
+  info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+(tstr?esc(tstr)+' · ':'')+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>'+tag;
+  const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";
+  b.onclick=()=>join(mt.id, mt.title);
+  const del=document.createElement("button"); del.className="ghost danger"; del.textContent="清理";
+  let armed=false, atimer;   // two-step confirm — 刪除會議+錄音不可復原
+  del.onclick=()=>{
+    if(!armed){ armed=true; del.textContent="確定刪除?"; del.classList.add("armed");
+      atimer=setTimeout(()=>{armed=false;del.textContent="清理";del.classList.remove("armed");},3000); return; }
+    clearTimeout(atimer); del.disabled=true; del.textContent="刪除中…";
+    fetch("/meetings/"+encodeURIComponent(mt.id),{method:"DELETE"})
+      .then(()=>loadMeetings())
+      .catch(()=>{del.disabled=false;armed=false;del.textContent="清理";del.classList.remove("armed");});
+  };
+  const acts=document.createElement("div"); acts.className="mrow-acts"; acts.append(b,del);
+  row.append(info,acts); return row;
+}
+
+// Top "進行中的會議" section: only live meetings; hidden when there are none.
+function renderLiveSection(){
+  const live=lobbyMeetings.filter(m=>m.live);   // already sorted newest-first
+  if(!live.length){ liveSection.hidden=true; liveList.innerHTML=""; return; }
+  liveSection.hidden=false; liveList.innerHTML="";
+  live.forEach(mt=>liveList.appendChild(makeMeetingRow(mt)));
+}
+
 function renderLobby(){
+  renderLiveSection();                  // live专区 (top) — updates on every 5s refresh too
   const total=lobbyMeetings.length;
   if(!total){ meetingList.innerHTML='<span class="muted">目前沒有進行中的會議,建立一個吧。</span>'; return; }
   const pages=Math.max(1,Math.ceil(total/LOBBY_PAGE));
   if(lobbyPage>pages) lobbyPage=pages; if(lobbyPage<1) lobbyPage=1;   // clamp (e.g. after 清理)
   const start=(lobbyPage-1)*LOBBY_PAGE;
   meetingList.innerHTML="";
-  lobbyMeetings.slice(start,start+LOBBY_PAGE).forEach(mt=>{
-    const row=document.createElement("div"); row.className="mrow";
-    const info=document.createElement("div");
-    // live (someone recording now) takes priority over the 已結束 tag
-    const tag = mt.live ? ' <span class="livetag"><span class="livedot2"></span>進行中</span>'
-                        : (mt.ended ? ' <span class="endedtag">已結束 · 可檢視</span>' : '');
-    const tstr=fmtMeetTime(mt.started_at||mt.created);
-    info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+(tstr?esc(tstr)+' · ':'')+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>'+tag;
-    const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";
-    b.onclick=()=>join(mt.id, mt.title);
-    const del=document.createElement("button"); del.className="ghost danger"; del.textContent="清理";
-    let armed=false, atimer;   // two-step confirm — 刪除會議+錄音不可復原
-    del.onclick=()=>{
-      if(!armed){ armed=true; del.textContent="確定刪除?"; del.classList.add("armed");
-        atimer=setTimeout(()=>{armed=false;del.textContent="清理";del.classList.remove("armed");},3000); return; }
-      clearTimeout(atimer); del.disabled=true; del.textContent="刪除中…";
-      fetch("/meetings/"+encodeURIComponent(mt.id),{method:"DELETE"})
-        .then(()=>loadMeetings())
-        .catch(()=>{del.disabled=false;armed=false;del.textContent="清理";del.classList.remove("armed");});
-    };
-    const acts=document.createElement("div"); acts.className="mrow-acts"; acts.append(b,del);
-    row.append(info,acts); meetingList.appendChild(row);
-  });
+  // full list is unchanged (newest-first, 20/page); live meetings also appear
+  // here — no dedup (a live meeting shows both in the top专区 and the full list).
+  lobbyMeetings.slice(start,start+LOBBY_PAGE).forEach(mt=>meetingList.appendChild(makeMeetingRow(mt)));
   if(total>LOBBY_PAGE){                 // paging controls only when more than one page
     const pager=document.createElement("div"); pager.className="lobbypager";
     const prev=document.createElement("button"); prev.className="ghost"; prev.textContent="上一頁"; prev.disabled=lobbyPage<=1;
