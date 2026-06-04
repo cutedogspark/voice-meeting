@@ -191,8 +191,8 @@ def meetings():
         ended = not any(t.status == "active" for t in m.tracks.values())
         out.append({"id": mid, "title": m.title, "participants": len(ppl),
                     "names": [p["name"] for p in ppl], "created": int(m.created),
-                    "ended": ended})
-    out.sort(key=lambda x: -x["created"])
+                    "started_at": int(m.started_at()), "ended": ended})
+    out.sort(key=lambda x: -x["started_at"])      # newest first (reliable time)
     return {"meetings": out}
 
 

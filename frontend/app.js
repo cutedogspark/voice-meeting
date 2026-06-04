@@ -74,32 +74,64 @@ async function loadTemplates(){
 }
 
 // ---------------- Lobby ----------------
+let lobbyMeetings=[];                 // ALL meetings (sorted newest-first), paginated on render
+let lobbyPage=1;                      // current page (1-based); kept across the 5s auto-refresh
+const LOBBY_PAGE=20;                  // meetings per page
+
+function fmtMeetTime(ts){
+  if(!ts) return "";
+  return new Date(ts*1000).toLocaleString("zh-TW",
+    {year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});
+}
+
 async function loadMeetings(){
   try{
     const r=await fetch("/meetings"); const d=await r.json();
-    if(!d.meetings.length){ meetingList.innerHTML='<span class="muted">目前沒有進行中的會議,建立一個吧。</span>'; return; }
-    meetingList.innerHTML="";
-    d.meetings.forEach(mt=>{
-      const row=document.createElement("div"); row.className="mrow";
-      const info=document.createElement("div");
-      const tag=mt.ended?' <span class="endedtag">已結束 · 可檢視</span>':'';
-      info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>'+tag;
-      const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";
-      b.onclick=()=>join(mt.id, mt.title);
-      const del=document.createElement("button"); del.className="ghost danger"; del.textContent="清理";
-      let armed=false, atimer;   // two-step confirm — 刪除會議+錄音不可復原
-      del.onclick=()=>{
-        if(!armed){ armed=true; del.textContent="確定刪除?"; del.classList.add("armed");
-          atimer=setTimeout(()=>{armed=false;del.textContent="清理";del.classList.remove("armed");},3000); return; }
-        clearTimeout(atimer); del.disabled=true; del.textContent="刪除中…";
-        fetch("/meetings/"+encodeURIComponent(mt.id),{method:"DELETE"})
-          .then(()=>loadMeetings())
-          .catch(()=>{del.disabled=false;armed=false;del.textContent="清理";del.classList.remove("armed");});
-      };
-      const acts=document.createElement("div"); acts.className="mrow-acts"; acts.append(b,del);
-      row.append(info,acts); meetingList.appendChild(row);
-    });
+    // sort the WHOLE list newest-first by the backend's reliable timestamp, THEN page.
+    lobbyMeetings=(d.meetings||[]).slice()
+      .sort((a,b)=>(b.started_at||b.created||0)-(a.started_at||a.created||0));
+    renderLobby();
   }catch(e){ meetingList.innerHTML='<span class="muted">清單載入失敗。</span>'; }
+}
+
+function renderLobby(){
+  const total=lobbyMeetings.length;
+  if(!total){ meetingList.innerHTML='<span class="muted">目前沒有進行中的會議,建立一個吧。</span>'; return; }
+  const pages=Math.max(1,Math.ceil(total/LOBBY_PAGE));
+  if(lobbyPage>pages) lobbyPage=pages; if(lobbyPage<1) lobbyPage=1;   // clamp (e.g. after 清理)
+  const start=(lobbyPage-1)*LOBBY_PAGE;
+  meetingList.innerHTML="";
+  lobbyMeetings.slice(start,start+LOBBY_PAGE).forEach(mt=>{
+    const row=document.createElement("div"); row.className="mrow";
+    const info=document.createElement("div");
+    const tag=mt.ended?' <span class="endedtag">已結束 · 可檢視</span>':'';
+    const tstr=fmtMeetTime(mt.started_at||mt.created);
+    info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+(tstr?esc(tstr)+' · ':'')+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>'+tag;
+    const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";
+    b.onclick=()=>join(mt.id, mt.title);
+    const del=document.createElement("button"); del.className="ghost danger"; del.textContent="清理";
+    let armed=false, atimer;   // two-step confirm — 刪除會議+錄音不可復原
+    del.onclick=()=>{
+      if(!armed){ armed=true; del.textContent="確定刪除?"; del.classList.add("armed");
+        atimer=setTimeout(()=>{armed=false;del.textContent="清理";del.classList.remove("armed");},3000); return; }
+      clearTimeout(atimer); del.disabled=true; del.textContent="刪除中…";
+      fetch("/meetings/"+encodeURIComponent(mt.id),{method:"DELETE"})
+        .then(()=>loadMeetings())
+        .catch(()=>{del.disabled=false;armed=false;del.textContent="清理";del.classList.remove("armed");});
+    };
+    const acts=document.createElement("div"); acts.className="mrow-acts"; acts.append(b,del);
+    row.append(info,acts); meetingList.appendChild(row);
+  });
+  if(total>LOBBY_PAGE){                 // paging controls only when more than one page
+    const pager=document.createElement("div"); pager.className="lobbypager";
+    const prev=document.createElement("button"); prev.className="ghost"; prev.textContent="上一頁"; prev.disabled=lobbyPage<=1;
+    prev.onclick=()=>{ lobbyPage--; renderLobby(); };
+    const next=document.createElement("button"); next.className="ghost"; next.textContent="下一頁"; next.disabled=lobbyPage>=pages;
+    next.onclick=()=>{ lobbyPage++; renderLobby(); };
+    const lbl=document.createElement("span"); lbl.className="muted";
+    lbl.textContent="第 "+lobbyPage+"/"+pages+" 頁 · 共 "+total+" 場";
+    pager.append(prev,lbl,next); meetingList.appendChild(pager);
+  }
 }
 
 function createMeeting(){

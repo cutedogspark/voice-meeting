@@ -46,6 +46,27 @@ class Meeting:
         except Exception:  # noqa: BLE001
             pass
 
+    def started_at(self) -> float:
+        """Reliable meeting time for the lobby (date+time).
+
+        For a genuinely new meeting, meeting.json `created` (the lobby-join time)
+        is correct. For a LEGACY meeting whose `created` was overwritten by the
+        persistence restart, fall back to the earliest audio.pcm write time (the
+        actual recording). min() picks the right one in both cases: a new
+        meeting's created precedes its first audio; a legacy meeting's audio
+        predates its overwritten created. No-audio (standby) meetings keep created.
+        """
+        earliest = None
+        for t in self.tracks.values():
+            try:
+                if t.audio_path.exists():
+                    mt = t.audio_path.stat().st_mtime
+                    if earliest is None or mt < earliest:
+                        earliest = mt
+            except Exception:  # noqa: BLE001
+                pass
+        return self.created if earliest is None else min(self.created, earliest)
+
     def get_track(self, track_id: str, name: str = "", mode: str = "room") -> Track:
         t = self.tracks.get(track_id)
         if t is None:

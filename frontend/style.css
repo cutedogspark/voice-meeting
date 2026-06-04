@@ -84,3 +84,6 @@ button.ghost.danger.armed{background:var(--rec);color:#fff;border-color:var(--re
 .voicecredit{color:#5b6473;font-size:11px;margin:8px 0 0}
 
 .endedtag{font-size:11px;color:#fbbd23;border:1px solid rgba(251,189,35,.4);border-radius:999px;padding:1px 8px;margin-left:6px}
+.lobbypager{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:12px}
+.lobbypager .muted{font-size:13px}
+.lobbypager button[disabled]{opacity:.4;cursor:default}
