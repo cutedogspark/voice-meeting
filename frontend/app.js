@@ -11,7 +11,7 @@ const lobby=$("lobby"), nameInp=$("name"), modeSel=$("mode"), devSel=$("device")
       newTitle=$("newTitle"), createBtn=$("createBtn"), refreshBtn=$("refreshBtn"), meetingList=$("meetingList");
 // meeting
 const meetingEl=$("meeting"), recBtn=$("recBtn"), recLabel=recBtn.querySelector(".label"),
-      sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
+      sumBtn=$("sumBtn"), resumBtn=$("resumBtn"), sumTmpl=$("sumTmpl"), leaveBtn=$("leaveBtn"), delMtgBtn=$("delMtgBtn"), spkWrap=$("spkWrap"), spkNum=$("spkNum"),
       connDot=$("connDot"), connEl=$("conn"), midEl=$("mid"), mtitle=$("mtitle"), timerEl=$("timer"),
       participantsEl=$("participants"), transcriptEl=$("transcript"), liveWrap=$("liveWrap"),
       summaryCard=$("summaryCard"), summaryEl=$("summary"), sumMeta=$("sumMeta"), speakBtn=$("speakBtn"), voiceSel=$("voiceSel"),
@@ -141,7 +141,7 @@ function createMeeting(){
 function join(mid, t){
   name=(nameInp.value||"").trim()||"我"; mode=modeSel.value; compute=devSel.value;
   localStorage.setItem("vm_name",name);
-  meetingId=mid; title=t; trackId=genId("t");
+  meetingId=mid; title=t; trackId=genId("t"); resetDelMtg();
   lobby.hidden=true; meetingEl.hidden=false; midEl.textContent=mid; mtitle.textContent=t;
   spkWrap.style.display = mode==="room" ? "" : "none";   // 人數只有房間模式有意義
   transcriptEl.innerHTML='<span class="muted">開始說話後即時出現…</span>'; summaryCard.hidden=true; lastSegments=[]; if(resumBtn) resumBtn.disabled=true;
@@ -158,6 +158,23 @@ function join(mid, t){
   connect();
 }
 function leave(){ logEvent("離開會議"); teardown(); meetingEl.hidden=true; lobby.hidden=false; loadMeetings(); status("已離開會議"); }
+
+// In-meeting "刪除本會議": two-step confirm, then DELETE /meetings/{id}
+// (removes the meeting from memory + its on-disk recording) and back to lobby.
+let delMtgArmed=false, delMtgTimer;
+function resetDelMtg(){ delMtgArmed=false; delMtgBtn.classList.remove("armed"); delMtgBtn.textContent="刪除本會議"; }
+function deleteMeeting(){
+  if(!delMtgArmed){ delMtgArmed=true; delMtgBtn.classList.add("armed"); delMtgBtn.textContent="確定刪除整場?";
+    delMtgTimer=setTimeout(resetDelMtg,3000); return; }
+  clearTimeout(delMtgTimer); delMtgBtn.disabled=true; delMtgBtn.textContent="刪除中…";
+  const mid=meetingId;
+  teardown();   // stop recording + close WS FIRST (wantOpen=false) so an in-flight
+                // recording WS can't auto-reconnect and resurrect the just-deleted meeting.
+  fetch("/meetings/"+encodeURIComponent(mid),{method:"DELETE"})
+    .then(()=>{ logEvent("刪除會議「"+title+"」"); delMtgBtn.disabled=false; resetDelMtg();
+      meetingEl.hidden=true; lobby.hidden=false; loadMeetings(); status("已刪除會議,回到大廳"); })
+    .catch(()=>{ delMtgBtn.disabled=false; resetDelMtg(); status("刪除失敗,請重試"); });
+}
 
 // ---------------- WebSocket ----------------
 function wsUrl(){
@@ -423,6 +440,9 @@ sumTmpl.addEventListener("change",()=>{
   resummarize();
 });
 leaveBtn.addEventListener("click",leave);
+delMtgBtn.addEventListener("click",deleteMeeting);
+// reset the two-step delete confirm when leaving the meeting view
+leaveBtn.addEventListener("click",resetDelMtg);
 spkNum.addEventListener("change",()=>{ const n=spkNum.value?+spkNum.value:null; wsSend({type:"set_speakers",track:trackId,n}); logEvent("設定人數 = "+(n||"自動")); });
 nameInp.value=localStorage.getItem("vm_name")||"";
 loadTemplates();

@@ -116,7 +116,10 @@ class Session:
         self.id = track_id
         self.sr = sr
         self.dir = root / track_id
-        self.dir.mkdir(parents=True, exist_ok=True)
+        # NOTE: the dir is created lazily on the FIRST real audio (append_pcm),
+        # not here. Merely joining/connecting a track (standby) must leave no
+        # on-disk footprint, so silent joins don't accumulate empty tracks that
+        # inflate the speaker/participant count.
         self.audio_path = self.dir / "audio.pcm"   # raw int16 LE mono @ sr
         self.meta_path = self.dir / "meta.json"
         self.lock = threading.Lock()
@@ -162,7 +165,22 @@ class Session:
             except Exception:  # noqa: BLE001
                 log.warning("meta load failed for %s", self.id)
 
+    def has_audio(self) -> bool:
+        """True only once this track has recorded real audio. A standby join
+        (connected but never pressed 開始) has no audio.pcm, so it is NOT a real
+        speaker and must be excluded from participant lists and counts."""
+        try:
+            return self.audio_path.exists() and self.audio_path.stat().st_size > 0
+        except Exception:  # noqa: BLE001
+            return False
+
     def _save_meta(self):
+        # A track is persisted only once it has real audio. Standby joins
+        # (set_device/set_speakers/rename before any recording) update in-memory
+        # state only — no dir/meta is written, so they neither hit disk nor
+        # accumulate. append_pcm persists on the first audio frame.
+        if not self.audio_path.exists():
+            return
         self.meta_path.write_text(json.dumps({
             "names": {str(k): v for k, v in self.names.items()},
             "status": self.status, "created": self.created,
@@ -199,11 +217,15 @@ class Session:
     # ---- audio ----
     def append_pcm(self, pcm_bytes: bytes):
         with self.lock:
-            if self.t0 is None:
+            first = self.t0 is None
+            if first:
                 self.t0 = time.time()              # mark track start for timeline align
+                self.dir.mkdir(parents=True, exist_ok=True)   # lazily materialise the track on first real audio
             with open(self.audio_path, "ab") as f:
                 f.write(pcm_bytes)
             self.updated = time.time()
+            if first:
+                self._save_meta()                  # now a real track: persist name/mode/t0/status
 
     def get_audio(self) -> np.ndarray:
         if not self.audio_path.exists():

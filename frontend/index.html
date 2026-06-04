@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>即時會議轉錄 · 多人多麥克風</title>
-  <link rel="stylesheet" href="style.css?v=23" />
+  <link rel="stylesheet" href="style.css?v=25" />
 </head>
 <body>
   <main class="wrap">
@@ -47,6 +47,7 @@
         <button id="sumBtn" class="ghost" type="button" disabled>生成摘要</button>
         <button id="resumBtn" class="ghost" type="button" disabled title="改用上方選的模板，對已定稿的逐字稿重新摘要(需先有逐字稿)">重新摘要</button>
         <button id="leaveBtn" class="ghost" type="button">離開會議</button>
+        <button id="delMtgBtn" class="ghost danger" type="button" title="刪除本會議與其錄音(不可復原)">刪除本會議</button>
         <label class="spkcount" id="spkWrap">人數
           <select id="spkNum"><option value="">自動</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select>
         </label>
@@ -96,6 +97,6 @@
     <footer>多人多麥克風 / 單麥聲紋 · 資料不出境<br/>
       <span class="ver">voice-meeting v1.0 · 作者 Gary</span></footer>
   </main>
-  <script src="app.js?v=23"></script>
+  <script src="app.js?v=25"></script>
 </body>
 </html>

@@ -188,7 +188,9 @@ def meetings():
     out = []
     for mid, m in _meetings.items():
         ppl = [p for p in m.participants()]
-        ended = not any(t.status == "active" for t in m.tracks.values())
+        # "live" only if a track is actively RECORDING (has audio); a standby
+        # join (active but no audio) must not flip a meeting back to 進行中.
+        ended = not any(t.status == "active" and t.has_audio() for t in m.tracks.values())
         out.append({"id": mid, "title": m.title, "participants": len(ppl),
                     "names": [p["name"] for p in ppl], "created": int(m.created),
                     "started_at": int(m.started_at()), "ended": ended})

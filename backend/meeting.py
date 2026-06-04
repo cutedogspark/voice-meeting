@@ -78,11 +78,14 @@ class Meeting:
         return t
 
     def participants(self) -> list[dict]:
+        # Only tracks that actually recorded audio count as participants/speakers.
+        # Standby joins (connected, never pressed 開始 -> no audio.pcm) and any
+        # previously-accumulated empty tracks are excluded from the list & counts.
         return [{
             "track": tid,
             "name": t.name or ("房間麥克風" if t.mode == "room" else "講者"),
             "mode": t.mode,
-        } for tid, t in self.tracks.items()]
+        } for tid, t in self.tracks.items() if t.has_audio()]
 
     def merged(self) -> dict:
         t0s = [t.t0 for t in self.tracks.values() if t.t0]
