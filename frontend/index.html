@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>即時會議轉錄 · 多人多麥克風</title>
-  <link rel="stylesheet" href="style.css?v=27" />
+  <link rel="stylesheet" href="style.css?v=28" />
 </head>
 <body>
   <main class="wrap">
@@ -15,9 +15,9 @@
 
     <!-- ===== 大廳 ===== -->
     <section class="card" id="lobby">
-      <section id="liveSection" class="livesec" hidden>
+      <section id="liveSection" class="livesec">
         <h2>🔴 進行中的會議</h2>
-        <div id="liveList"></div>
+        <div id="liveList"><span class="muted livesec-empty">目前沒有進行中的會議</span></div>
       </section>
       <h2>加入會議</h2>
       <div class="lobbyrow">
@@ -101,6 +101,6 @@
     <footer>多人多麥克風 / 單麥聲紋 · 資料不出境<br/>
       <span class="ver">voice-meeting v1.0 · 作者 Gary</span></footer>
   </main>
-  <script src="app.js?v=27"></script>
+  <script src="app.js?v=28"></script>
 </body>
 </html>

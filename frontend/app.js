@@ -120,11 +120,13 @@ function makeMeetingRow(mt){
   row.append(info,acts); return row;
 }
 
-// Top "進行中的會議" section: only live meetings; hidden when there are none.
+// Top "進行中的會議" section: ALWAYS visible. Lists live meetings, or a low-key
+// empty-state line when none (so users who refresh still see the section).
 function renderLiveSection(){
   const live=lobbyMeetings.filter(m=>m.live);   // already sorted newest-first
-  if(!live.length){ liveSection.hidden=true; liveList.innerHTML=""; return; }
-  liveSection.hidden=false; liveList.innerHTML="";
+  liveSection.hidden=false;
+  liveList.innerHTML="";
+  if(!live.length){ liveList.innerHTML='<span class="muted livesec-empty">目前沒有進行中的會議</span>'; return; }
   live.forEach(mt=>liveList.appendChild(makeMeetingRow(mt)));
 }
 
