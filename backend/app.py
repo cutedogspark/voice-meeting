@@ -40,6 +40,12 @@ ROOT.mkdir(parents=True, exist_ok=True)
 SR = 16000
 DIARIZE_EVERY = float(os.environ.get("DIARIZE_EVERY", "6"))
 MIN_AUDIO_S = 1.0
+# A meeting is "live" (someone recording right now) if a track is active, has
+# recorded audio, AND received an audio frame within this window. Recording
+# appends frames every ~250ms (t.updated), so a paused/left track falls out of
+# the window within seconds; a WS that merely connected in standby never had
+# audio so it never counts as live.
+LIVE_WINDOW_S = float(os.environ.get("MEETING_LIVE_WINDOW_S", "10"))
 
 app = FastAPI(title="voice-meeting backend (multi-track)")
 
@@ -186,14 +192,20 @@ async def summary_messages(payload: dict):
 def meetings():
     """Active meeting list for the lobby."""
     out = []
+    now = time.time()
     for mid, m in _meetings.items():
         ppl = [p for p in m.participants()]
-        # "live" only if a track is actively RECORDING (has audio); a standby
-        # join (active but no audio) must not flip a meeting back to 進行中.
+        # "live" = a track is actively RECORDING right now (active + has audio +
+        # an audio frame within LIVE_WINDOW_S). A standby join (active but no
+        # audio) or a paused/old track does NOT count.
+        live = any(t.status == "active" and t.has_audio()
+                   and (now - t.updated) <= LIVE_WINDOW_S for t in m.tracks.values())
+        # "ended" only if nothing is actively recording (has audio); a standby
+        # join must not flip a meeting back to 進行中.
         ended = not any(t.status == "active" and t.has_audio() for t in m.tracks.values())
         out.append({"id": mid, "title": m.title, "participants": len(ppl),
                     "names": [p["name"] for p in ppl], "created": int(m.created),
-                    "started_at": int(m.started_at()), "ended": ended})
+                    "started_at": int(m.started_at()), "ended": ended, "live": live})
     out.sort(key=lambda x: -x["started_at"])      # newest first (reliable time)
     return {"meetings": out}
 

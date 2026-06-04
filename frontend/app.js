@@ -104,7 +104,9 @@ function renderLobby(){
   lobbyMeetings.slice(start,start+LOBBY_PAGE).forEach(mt=>{
     const row=document.createElement("div"); row.className="mrow";
     const info=document.createElement("div");
-    const tag=mt.ended?' <span class="endedtag">已結束 · 可檢視</span>':'';
+    // live (someone recording now) takes priority over the 已結束 tag
+    const tag = mt.live ? ' <span class="livetag"><span class="livedot2"></span>進行中</span>'
+                        : (mt.ended ? ' <span class="endedtag">已結束 · 可檢視</span>' : '');
     const tstr=fmtMeetTime(mt.started_at||mt.created);
     info.innerHTML='<b>'+esc(mt.title)+'</b> <span class="muted">· '+(tstr?esc(tstr)+' · ':'')+mt.participants+' 人 '+(mt.names.length?'('+mt.names.map(esc).join("、")+')':'')+'</span>'+tag;
     const b=document.createElement("button"); b.className="ghost"; b.textContent="加入";

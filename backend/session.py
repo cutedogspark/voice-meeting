@@ -153,6 +153,7 @@ class Session:
                 self.names = {int(k): v for k, v in m.get("names", {}).items()}
                 self.status = m.get("status", "active")
                 self.created = m.get("created", self.created)
+                self.updated = m.get("updated", self.created)   # real last-audio time (for live detection after restart)
                 self._next_pid = m.get("next_pid", 0)
                 self.preset_spk_num = m.get("preset_spk_num", self.preset_spk_num)
                 self.device = m.get("device", "cuda")
