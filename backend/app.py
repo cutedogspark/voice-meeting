@@ -24,7 +24,7 @@ import diarize
 import stream_asr
 import templates
 from session import _to_traditional
-from meeting import Meeting
+from meeting import Meeting, valid_id, should_evict
 
 try:
     import torch
@@ -40,6 +40,18 @@ ROOT.mkdir(parents=True, exist_ok=True)
 SR = 16000
 DIARIZE_EVERY = float(os.environ.get("DIARIZE_EVERY", "6"))
 MIN_AUDIO_S = 1.0
+# A meeting is "live" (someone recording right now) if a track is active, has
+# recorded audio, AND received an audio frame within this window. Recording
+# appends frames every ~250ms (t.updated), so a paused/left track falls out of
+# the window within seconds; a WS that merely connected in standby never had
+# audio so it never counts as live.
+LIVE_WINDOW_S = float(os.environ.get("MEETING_LIVE_WINDOW_S", "10"))
+# Auto-cleanup TTL (was exposed in .env / start-meeting.sh but never wired up):
+# a meeting idle (no audio) for longer than this AND not live is evicted from
+# memory so it leaves the lobby and frees RAM. On-disk recordings are KEPT (a
+# restart re-loads them); only the manual 清理/DELETE ever deletes from disk.
+# Default 1 day; set 0 to disable. Eviction NEVER touches a live or connected mtg.
+LOBBY_WINDOW_S = float(os.environ.get("LOBBY_WINDOW_S", "86400"))
 
 app = FastAPI(title="voice-meeting backend (multi-track)")
 
@@ -50,13 +62,40 @@ _last_dur: dict[tuple, float] = {}
 
 
 def get_meeting(mid: str, title: str = "") -> Meeting:
+    if not valid_id(mid):                 # defense-in-depth (WS already validates)
+        raise ValueError(f"invalid meeting id: {mid!r}")
     m = _meetings.get(mid)
     if m is None:
         m = Meeting(mid, ROOT, title)
         _meetings[mid] = m
     elif title and m.title == m.id:
         m.title = title
+        m.save_meta()
     return m
+
+
+def _resume_meetings():
+    """On startup, repopulate the lobby from MEETING_DATA so meetings survive a
+    backend restart. Resumed meetings can't be live (their WS clients are gone),
+    so their tracks are marked 'ended' — viewable (transcript persisted) but not
+    re-recorded. A meeting is only ever removed by the manual 清理 (DELETE)."""
+    if not ROOT.exists():
+        return
+    for d in sorted(ROOT.iterdir()):
+        if not d.is_dir() or d.name in _meetings:
+            continue
+        try:
+            m = Meeting(d.name, ROOT)
+            if not m.tracks:          # skip empty/garbage dirs
+                continue
+            for t in m.tracks.values():
+                if t.status == "active":
+                    t.status = "ended"
+                    t._save_meta()
+            _meetings[d.name] = m
+        except Exception as e:  # noqa: BLE001
+            log.warning("resume meeting %s failed: %s", d.name, e)
+    log.info("resumed %d meeting(s) from %s", len(_meetings), ROOT)
 
 
 def _stream(mid: str, track: str) -> dict:
@@ -109,7 +148,28 @@ async def diarization_worker():
                     log.warning("diarize %s/%s failed: %s", mid, tid, e)
             if changed:
                 await broadcast(mid)
+        _evict_idle_meetings()
         await asyncio.sleep(max(1.0, DIARIZE_EVERY - (loop.time() - t0)))
+
+
+def _evict_idle_meetings():
+    """Free memory for meetings idle past LOBBY_WINDOW_S. SAFETY (public demo):
+    a meeting is evicted ONLY if it is (a) not live, (b) has nobody connected
+    right now, and (c) idle longer than the TTL. Eviction is memory-only — the
+    on-disk recording is KEPT, so nothing viewable is destroyed (a restart
+    re-loads it); the manual 清理/DELETE remains the only path that deletes disk."""
+    wall = time.time()                    # t.updated is wall-clock, not loop time
+    for mid, m in list(_meetings.items()):
+        if _conns.get(mid):               # someone is connected -> never evict
+            continue
+        idle = wall - m.last_activity()
+        if should_evict(idle, m.is_live(wall, LIVE_WINDOW_S), LOBBY_WINDOW_S):
+            _meetings.pop(mid, None)
+            for k in [k for k in _streams if k[0] == mid]:
+                _streams.pop(k, None)
+            for k in [k for k in _last_dur if k[0] == mid]:
+                _last_dur.pop(k, None)
+            log.info("evicted idle meeting %s from memory (disk kept; idle %.0fs)", mid, idle)
 
 
 async def _warmup():
@@ -125,6 +185,7 @@ async def _warmup():
 
 @app.on_event("startup")
 async def _startup():
+    _resume_meetings()          # reload existing meetings so they persist across restarts
     asyncio.create_task(_warmup())
     asyncio.create_task(diarization_worker())
     log.info("multi-track meeting backend up; data=%s cadence=%ss", ROOT, DIARIZE_EVERY)
@@ -160,11 +221,20 @@ async def summary_messages(payload: dict):
 def meetings():
     """Active meeting list for the lobby."""
     out = []
+    now = time.time()
     for mid, m in _meetings.items():
         ppl = [p for p in m.participants()]
+        # "live" = a track is actively RECORDING right now (active + has audio +
+        # an audio frame within LIVE_WINDOW_S). A standby join (active but no
+        # audio) or a paused/old track does NOT count. (shared with auto-cleanup)
+        live = m.is_live(now, LIVE_WINDOW_S)
+        # "ended" only if nothing is actively recording (has audio); a standby
+        # join must not flip a meeting back to 進行中.
+        ended = not any(t.status == "active" and t.has_audio() for t in m.tracks.values())
         out.append({"id": mid, "title": m.title, "participants": len(ppl),
-                    "names": [p["name"] for p in ppl], "created": int(m.created)})
-    out.sort(key=lambda x: -x["created"])
+                    "names": [p["name"] for p in ppl], "created": int(m.created),
+                    "started_at": int(m.started_at()), "ended": ended, "live": live})
+    out.sort(key=lambda x: -x["started_at"])      # newest first (reliable time)
     return {"meetings": out}
 
 
@@ -172,6 +242,8 @@ def meetings():
 async def delete_meeting(mid: str):
     """Manual cleanup (lobby 清理 button): remove a meeting from the list AND
     delete its on-disk recording. Irreversible."""
+    if not valid_id(mid):                 # reject path-traversal ids outright
+        return {"ok": False, "deleted": None}
     for ws in list(_conns.get(mid, ())):
         try:
             await ws.close()
@@ -196,13 +268,15 @@ async def delete_meeting(mid: str):
 async def ws_meeting(ws: WebSocket):
     q = ws.query_params
     mid = q.get("id")
-    if not mid:
+    track_id = q.get("track")                       # None => viewer
+    # H2: id/track become on-disk dir names -> whitelist them (block path
+    # traversal) BEFORE accepting. A viewer omits track (None) and is allowed.
+    if not valid_id(mid) or (track_id is not None and not valid_id(track_id)):
         await ws.close(code=4000)
         return
     await ws.accept()
     loop = asyncio.get_running_loop()
     m = get_meeting(mid, q.get("title", ""))
-    track_id = q.get("track")                       # None => viewer
     t = None
     if track_id:
         t = m.get_track(track_id, q.get("name", ""), q.get("mode", "room"))

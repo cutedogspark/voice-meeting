@@ -86,6 +86,22 @@ def _smooth_segments(segs: list[dict]) -> list[dict]:
     return out
 
 
+# ---- H1 防爆: per-track recording cap ---------------------------------------
+# A single runaway / abandoned tab (or a malicious client) could otherwise stream
+# 16k PCM forever and fill the disk. Cap the per-track audio length; once reached,
+# further frames are dropped (append_pcm is a no-op). Generous default (6h) so it
+# never bites a real meeting; set MEETING_MAX_TRACK_S=0 to disable the cap.
+MAX_TRACK_S = float(os.environ.get("MEETING_MAX_TRACK_S", "21600"))   # 6 hours
+
+
+def over_capacity(num_bytes: int, sr: int, max_seconds: float) -> bool:
+    """True iff `num_bytes` of 16-bit mono PCM @ sr already meets/exceeds the cap.
+    max_seconds <= 0 disables the cap (always False)."""
+    if max_seconds <= 0:
+        return False
+    return (num_bytes / 2 / sr) >= max_seconds
+
+
 def _to_traditional(text: str) -> str:
     if _s2twp and text:
         try:
@@ -116,7 +132,10 @@ class Session:
         self.id = track_id
         self.sr = sr
         self.dir = root / track_id
-        self.dir.mkdir(parents=True, exist_ok=True)
+        # NOTE: the dir is created lazily on the FIRST real audio (append_pcm),
+        # not here. Merely joining/connecting a track (standby) must leave no
+        # on-disk footprint, so silent joins don't accumulate empty tracks that
+        # inflate the speaker/participant count.
         self.audio_path = self.dir / "audio.pcm"   # raw int16 LE mono @ sr
         self.meta_path = self.dir / "meta.json"
         self.lock = threading.Lock()
@@ -150,22 +169,42 @@ class Session:
                 self.names = {int(k): v for k, v in m.get("names", {}).items()}
                 self.status = m.get("status", "active")
                 self.created = m.get("created", self.created)
+                self.updated = m.get("updated", self.created)   # real last-audio time (for live detection after restart)
                 self._next_pid = m.get("next_pid", 0)
                 self.preset_spk_num = m.get("preset_spk_num", self.preset_spk_num)
                 self.device = m.get("device", "cuda")
                 self.name = m.get("name", self.name)
                 self.mode = m.get("mode", self.mode)
                 self.t0 = m.get("t0", None)
+                # persisted transcript -> viewable after a backend restart with
+                # no re-diarization needed (raw stitched segments).
+                self.segments = m.get("segments", [])
             except Exception:  # noqa: BLE001
                 log.warning("meta load failed for %s", self.id)
 
+    def has_audio(self) -> bool:
+        """True only once this track has recorded real audio. A standby join
+        (connected but never pressed 開始) has no audio.pcm, so it is NOT a real
+        speaker and must be excluded from participant lists and counts."""
+        try:
+            return self.audio_path.exists() and self.audio_path.stat().st_size > 0
+        except Exception:  # noqa: BLE001
+            return False
+
     def _save_meta(self):
+        # A track is persisted only once it has real audio. Standby joins
+        # (set_device/set_speakers/rename before any recording) update in-memory
+        # state only — no dir/meta is written, so they neither hit disk nor
+        # accumulate. append_pcm persists on the first audio frame.
+        if not self.audio_path.exists():
+            return
         self.meta_path.write_text(json.dumps({
             "names": {str(k): v for k, v in self.names.items()},
             "status": self.status, "created": self.created,
             "updated": self.updated, "next_pid": self._next_pid,
             "preset_spk_num": self.preset_spk_num, "device": self.device,
             "name": self.name, "mode": self.mode, "t0": self.t0,
+            "segments": self.segments,
         }, ensure_ascii=False))
 
     def set_speakers(self, n):
@@ -195,11 +234,19 @@ class Session:
     # ---- audio ----
     def append_pcm(self, pcm_bytes: bytes):
         with self.lock:
-            if self.t0 is None:
+            # 防爆: drop frames once this track hits the recording cap.
+            cur = self.audio_path.stat().st_size if self.audio_path.exists() else 0
+            if over_capacity(cur, self.sr, MAX_TRACK_S):
+                return
+            first = self.t0 is None
+            if first:
                 self.t0 = time.time()              # mark track start for timeline align
+                self.dir.mkdir(parents=True, exist_ok=True)   # lazily materialise the track on first real audio
             with open(self.audio_path, "ab") as f:
                 f.write(pcm_bytes)
             self.updated = time.time()
+            if first:
+                self._save_meta()                  # now a real track: persist name/mode/t0/status
 
     def get_audio(self) -> np.ndarray:
         if not self.audio_path.exists():
