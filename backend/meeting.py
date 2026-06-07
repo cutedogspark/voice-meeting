@@ -7,10 +7,34 @@ A meeting may mix both. merged() combines every track's segments onto one
 meeting-wide timeline (aligned by each track's first-audio wall clock).
 """
 import json
+import re
 import time
 from pathlib import Path
 
 from session import Session as Track
+
+# Whitelist for meeting_id / track ids that become on-disk directory names.
+# Both come straight from client query params, so they MUST be constrained to a
+# safe charset (no ".", "/", "\" etc.) to prevent path traversal — the front-end
+# genId() only ever produces [A-Za-z0-9_-]. Mirrors the resolve() guard already
+# in the DELETE handler; this stops a bad id from creating a dir in the first place.
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def valid_id(s) -> bool:
+    """True iff s is a safe id (1-64 chars of [A-Za-z0-9_-]). Never raises."""
+    return isinstance(s, str) and _ID_RE.fullmatch(s) is not None
+
+
+def should_evict(idle_s: float, is_live: bool, ttl_s: float) -> bool:
+    """Auto-cleanup decision for a meeting (memory eviction only; disk is kept).
+
+    SAFETY: a live meeting is NEVER evicted; ttl_s <= 0 disables cleanup. Only a
+    meeting idle (no audio) for LONGER than the TTL and not currently live is
+    eligible — recent, still-viewable ended meetings stay until they age out."""
+    if ttl_s <= 0 or is_live:
+        return False
+    return idle_s > ttl_s
 
 
 class Meeting:
@@ -67,7 +91,23 @@ class Meeting:
                 pass
         return self.created if earliest is None else min(self.created, earliest)
 
+    def is_live(self, now: float, window: float) -> bool:
+        """True iff a track is actively RECORDING right now: active + has real
+        audio + an audio frame within `window` seconds. A standby join (no audio)
+        or a paused/old/ended track does not count. Single source of truth for
+        the lobby's 進行中 badge AND the auto-cleanup safety check."""
+        return any(t.status == "active" and t.has_audio()
+                   and (now - t.updated) <= window for t in self.tracks.values())
+
+    def last_activity(self) -> float:
+        """Most recent track update (last audio frame / transcript). Falls back
+        to the meeting's created time when there are no tracks yet."""
+        ups = [t.updated for t in self.tracks.values()]
+        return max(ups) if ups else self.created
+
     def get_track(self, track_id: str, name: str = "", mode: str = "room") -> Track:
+        if not valid_id(track_id):
+            raise ValueError(f"invalid track id: {track_id!r}")
         t = self.tracks.get(track_id)
         if t is None:
             t = Track(track_id, self.root, self.sr, name=name, mode=mode)

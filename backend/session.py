@@ -86,6 +86,22 @@ def _smooth_segments(segs: list[dict]) -> list[dict]:
     return out
 
 
+# ---- H1 防爆: per-track recording cap ---------------------------------------
+# A single runaway / abandoned tab (or a malicious client) could otherwise stream
+# 16k PCM forever and fill the disk. Cap the per-track audio length; once reached,
+# further frames are dropped (append_pcm is a no-op). Generous default (6h) so it
+# never bites a real meeting; set MEETING_MAX_TRACK_S=0 to disable the cap.
+MAX_TRACK_S = float(os.environ.get("MEETING_MAX_TRACK_S", "21600"))   # 6 hours
+
+
+def over_capacity(num_bytes: int, sr: int, max_seconds: float) -> bool:
+    """True iff `num_bytes` of 16-bit mono PCM @ sr already meets/exceeds the cap.
+    max_seconds <= 0 disables the cap (always False)."""
+    if max_seconds <= 0:
+        return False
+    return (num_bytes / 2 / sr) >= max_seconds
+
+
 def _to_traditional(text: str) -> str:
     if _s2twp and text:
         try:
@@ -218,6 +234,10 @@ class Session:
     # ---- audio ----
     def append_pcm(self, pcm_bytes: bytes):
         with self.lock:
+            # 防爆: drop frames once this track hits the recording cap.
+            cur = self.audio_path.stat().st_size if self.audio_path.exists() else 0
+            if over_capacity(cur, self.sr, MAX_TRACK_S):
+                return
             first = self.t0 is None
             if first:
                 self.t0 = time.time()              # mark track start for timeline align
